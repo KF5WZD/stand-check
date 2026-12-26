@@ -26,7 +26,7 @@ GitHub Pages publishes this repo at https://kf5wzd.github.io/stand-check/ from t
 1. Open https://kf5wzd.github.io/stand-check/ on your phone. On iPhone, use Share, then **Add to Home Screen**, and open it from there *before* going further.
 2. Choose **Start a new camp** and make your tag.
 3. **Camp** tab: use **Find land by owner** or the map to mark every property you may hunt.
-4. Add your stands.
+4. **Stands** tab: tap **Add stands on the map**, drop as many as you need, then save them together.
 5. Send the invite. Then have everyone tap **Save our land to this phone** while on Wi-Fi.
 
 ## Good to know
@@ -44,4 +44,4 @@ GitHub Pages publishes this repo at https://kf5wzd.github.io/stand-check/ from t
 
 ## Change the code
 
-`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v5` in `sw.js`.
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v6` in `sw.js`.

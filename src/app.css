@@ -23,7 +23,7 @@ main{position:relative;min-height:0;overflow:hidden}
 #map{position:absolute;inset:0;background:#33443A}
 #mapui{position:absolute;inset:0;pointer-events:none;z-index:900;display:flex;flex-direction:column;justify-content:space-between;padding:10px}
 #mapui>*{pointer-events:auto}
-nav{display:grid;grid-template-columns:repeat(4,1fr);background:var(--spruce);padding-bottom:env(safe-area-inset-bottom)}
+nav{display:grid;grid-template-columns:repeat(5,1fr);background:var(--spruce);padding-bottom:env(safe-area-inset-bottom)}
 nav button{background:none;border:0;border-top:4px solid transparent;color:var(--on-spruce);padding:10px 4px 12px;font-weight:600;min-height:52px}
 nav button[aria-current=page]{border-top-color:var(--on-spruce)}
 .note{padding:10px 12px;margin-bottom:14px;border-left:5px solid var(--warn);background:var(--tag);font-size:16px}
@@ -72,9 +72,29 @@ section>h2{font-size:21px;margin-bottom:10px}
 .leaflet-control-attribution{font-size:11px!important}
 .stand{display:flex;align-items:center;gap:6px;white-space:nowrap;width:max-content;transform:translate(-9px,-50%);font-weight:600;font-size:15px;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000,0 1px 4px #000}
 .stand i{flex:none;width:18px;height:18px;background:#fff;border:3px solid #1B2A22;transform:rotate(45deg) scale(.8)}
+.ico{flex:none;display:grid;place-items:center;width:42px;height:42px;border-radius:8px;background:var(--spruce);color:#fff}
+.ico svg{width:32px;height:32px}
+.ico.busy{background:var(--blaze);color:var(--on-blaze)}
+.rows .grow{flex:1;min-width:0}
+.inl{display:flex;align-items:center;gap:10px}.inl .ico{width:34px;height:34px}.inl .ico svg{width:26px;height:26px}
+.stand:has(.ico){transform:translate(-18px,-50%)}
+.stand .ico{width:36px;height:36px;border:2px solid #fff;background:#24382E;box-shadow:0 1px 5px rgba(0,0,0,.6);text-shadow:none}
+.stand .ico svg{width:27px;height:27px}
 .stand.busy{color:#1F0E03;text-shadow:none}
-.stand.busy i{background:#FF6A13}
-.stand.busy span{background:#FF6A13;padding:1px 8px;border-radius:3px}
+.stand.busy i,.stand.busy .ico{background:#FF6A13;color:#1F0E03}
+.stand.busy .tagname{background:#FF6A13;padding:1px 8px;border-radius:3px}
+.stand.draft .ico{background:#fff;color:#24382E;border-color:#24382E}
+.stand.draft.sel .ico{box-shadow:0 0 0 4px #FFD640,0 1px 6px #000}
+.types{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.types button{display:grid;justify-items:center;gap:2px;padding:6px 2px;border:2px solid var(--line);border-radius:5px;background:transparent;font-size:14px;font-weight:600}
+.types svg{width:34px;height:34px}
+.types [aria-pressed=true]{background:var(--spruce);border-color:var(--spruce);color:var(--on-spruce)}
+@media (prefers-color-scheme:dark){.types [aria-pressed=true]{background:#3B5A49}}
+.placing{background:var(--tag);border-radius:5px;padding:10px;margin-bottom:14px;display:grid;gap:8px;max-width:560px;width:100%}
+.placing .nm{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:10px}
+.placing #dname{min-height:44px;padding:4px 10px}
+.placing .pair .btn{flex:1;padding:4px 8px;min-height:42px;font-size:16px}
+.saverow{display:grid;grid-template-columns:auto 1fr;gap:8px}.saverow .big{min-height:52px}
 .cross{position:absolute;left:50%;top:50%;width:44px;height:44px;margin:-22px;z-index:850;pointer-events:none;border:3px solid #fff;border-radius:50%;box-shadow:0 0 0 2px #1B2A22}
 .cross::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px;background:#FF6A13;border-radius:50%}
 .cross[hidden]{display:none}
@@ -104,7 +124,7 @@ input:not([type=radio]),select{width:100%;min-height:50px;padding:8px 12px;borde
  nav{grid-column:1/-1}
  #app:not(.solo) .panel{right:auto;width:430px}
  #app:not(.solo) #map,#app:not(.solo) #mapui,#app:not(.solo) .mapbox{left:430px}
- nav [data-tab=map]{display:none}nav{grid-template-columns:repeat(3,143px)}
+ nav [data-tab=map]{display:none}nav{grid-template-columns:repeat(4,107px)}
  dialog{margin:auto;border-radius:12px}
 }
 .mapbox{position:absolute;inset:0;pointer-events:none}
