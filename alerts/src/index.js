@@ -14,7 +14,7 @@ export default {
     if (origin !== env.SITE) return say(403, { error: 'Not allowed' });
     try {
       if (req.method === 'GET' && path === '/key') return say(200, { key: await env.HUB.getByName('hub').publicKey() });
-      const m = path.match(/^\/camp\/([A-Z0-9]+)\/(on|off|test|changed|suggest)$/);
+      const m = path.match(/^\/camp\/([A-Z0-9]+)\/(on|off|test|changed|booked|suggest)$/);
       if (req.method !== 'POST' || !m || !CODE.test(m[1])) return say(404, { error: 'Not found' });
       const text = await req.text(); if (text.length > 4000) return say(413, { error: 'Too big' });
       let body; try { body = JSON.parse(text); } catch { return say(400, { error: 'Bad request' }); }
@@ -66,7 +66,7 @@ export class Hub extends DurableObject {
   async alarm() { await this.mail(); }
 }
 
-const plain = f => Object.fromEntries(Object.entries(f || {}).map(([k, v]) => [k, 'integerValue' in v ? +v.integerValue : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue : 'nullValue' in v ? null : v.stringValue ?? null]));
+const plain = f => Object.fromEntries(Object.entries(f || {}).map(([k, v]) => [k, 'integerValue' in v ? +v.integerValue : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue : 'nullValue' in v ? null : 'mapValue' in v ? plain(v.mapValue.fields) : v.stringValue ?? null]));
 
 export class Camp extends DurableObject {
   hub() { return this.env.HUB.getByName('hub'); }
@@ -90,7 +90,7 @@ export class Camp extends DurableObject {
     await this.ctx.storage.put('name', info.name || 'Camp');
     const list = (await this.phones()).filter(x => x.endpoint !== s.endpoint && x.endpoint !== b.was);
     if (list.length >= MAX_PHONES) return [409, { error: `This camp already has ${MAX_PHONES} phones getting alerts` }];
-    list.push({ endpoint: s.endpoint, p256dh: s.keys.p256dh, auth: s.keys.auth, member: String(b.member || '').slice(0, 40), in: !!p.in, out: !!p.out, late: !!p.late });
+    list.push({ endpoint: s.endpoint, p256dh: s.keys.p256dh, auth: s.keys.auth, member: String(b.member || '').slice(0, 40), in: !!p.in, out: !!p.out, late: !!p.late, book: !!p.book });
     await this.ctx.storage.put('phones', list); return [200, { ok: true }];
   }
   async off(camp, b) { await this.ctx.storage.put('phones', (await this.phones()).filter(x => x.endpoint !== b?.endpoint)); return [200, { ok: true }]; }
@@ -118,6 +118,21 @@ export class Camp extends DurableObject {
       if (first) await this.tell(camp, (await this.phones()).filter(x => x.in && x.member !== c.by), x => x.member === c.memberId
         ? { title: 'You’re checked in', body: `${this.campName}: ${c.place}, out by ${this.clock(c.dueAt)}.`, tag: id } : { title: `${c.name} checked in`, body: `${this.campName}: ${c.place}, out by ${this.clock(c.dueAt)}.${c.note ? ' ' + c.note : ''}`, tag: id });
     }
+    return [200, { ok: true }];
+  }
+
+  // A stand was reserved, or a reservation was canceled. The stand's own record says which.
+  async booked(camp, b) {
+    const id = String(b?.id || ''), stand = String(b?.stand || ''), ok = /^[A-Z0-9]{8,24}$/, now = Date.now(); if (!ok.test(id) || !ok.test(stand)) return [400, { error: 'Bad request' }];
+    const s = await this.read(`${camp}/stands/${stand}`), r = s?.res?.[id], all = await this.ctx.storage.get('books') || {}, was = all[id], wait = [409, { error: 'Not there yet' }];
+    if (!!r !== !b.gone) return wait; // This phone's change hasn't reached the database. It will ask again.
+    for (const k in all) if (all[k].to < now - 24 * HR) delete all[k];
+    if (r ? was : !was || was.gone) return [200, { ok: true }];
+    const x = r ? { memberId: r.memberId, name: r.name, from: r.from, to: r.to, stand: s.name } : { ...was, gone: true }; all[id] = x; await this.ctx.storage.put('books', all);
+    if (!(x.to > now)) return [200, { ok: true }];
+    const by = r ? r.by : String(b.by || ''), when = `${new Date(x.from).toLocaleDateString('en-US', { timeZone: this.env.TIMEZONE, weekday: 'short', month: 'short', day: 'numeric' })}, ${this.clock(x.from)} to ${this.clock(x.to)}`;
+    await this.tell(camp, (await this.phones()).filter(p => p.book && p.member !== by), p => ({ title: p.member === x.memberId ? (r ? `${x.stand} is reserved for you` : `Your ${x.stand} reservation was canceled`) : r ? `${x.name} reserved ${x.stand}` : `${x.stand} is open again`,
+      body: `${this.campName}: ${when}.${!r && p.member !== x.memberId ? ` ${x.name}’s reservation was canceled.` : ''}${r?.note ? ' ' + r.note : ''}`, tag: id, tab: 'stands' }));
     return [200, { ok: true }];
   }
 

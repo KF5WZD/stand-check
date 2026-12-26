@@ -1,6 +1,6 @@
 // Phone alerts. The helper in /alerts sends them; this side signs the phone up and reports changes.
 const URL0 = (window.STAND_CHECK_ALERTS || '').replace(/\/+$/, '');
-export const KINDS = { in: 'Someone checks in', out: 'Someone checks out', late: 'Someone is 30 minutes late' };
+export const KINDS = { in: 'Someone checks in', out: 'Someone checks out', late: 'Someone is 30 minutes late', book: 'A stand is reserved or canceled' };
 export const available = !!URL0;
 export const isIos = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const installed = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
@@ -33,4 +33,5 @@ export async function signUp(camp, member, prefs) {
 export async function turnOff(camp) { const s = await current(); if (s) await call(`/camp/${camp}/off`, { endpoint: s.endpoint }); }
 export async function test(camp) { const s = await current(); if (!s) throw new Error('Alerts aren’t on for this phone. Turn them off and on again.'); await call(`/camp/${camp}/test`, { endpoint: s.endpoint }); }
 export const suggest = (camp, body) => call(`/camp/${camp}/suggest`, body);
+export const booked = (camp, body) => call(`/camp/${camp}/booked`, body);
 export const report = (camp, id) => call(`/camp/${camp}/changed`, { checkin: id });
