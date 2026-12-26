@@ -10,14 +10,14 @@ import { TYPES, iconOf, labelOf, autoName, groupOf, wordFor, tally } from './sta
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const VERSION = '1.11.1', MIN = 6e4, HR = 60 * MIN;
+const VERSION = '1.12.0', MIN = 6e4, HR = 60 * MIN;
 // Practice camps (no database) and shared camps are remembered separately.
 const PRE = window.STAND_CHECK_CONFIG?.projectId ? 'sc-' : 'cb-';
 const ls = { get: k => { try { return localStorage.getItem(PRE + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(PRE + k) : localStorage.setItem(PRE + k, v); } catch {} } };
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const rand = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => ALPHA[b % 32]).join('');
 const pretty = c => c.replace(/(.{4})(?=.)/g, '$1-');
-const S = { camp: {}, members: [], stands: [], land: [], checkins: [], stale: false, tab: 'board', fix: null, mode: null, loaded: new Set() };
+const S = { camp: {}, members: [], stands: [], land: [], checkins: [], changes: [], logKind: 'hunts', stale: false, tab: 'board', fix: null, mode: null, loaded: new Set() };
 let campId = ls.get('camp'), me = ls.get('me'), subs = [];
 // Every camp this phone belongs to: { id, name, me: which tag is mine there, in: am I checked in there }.
 let camps = []; try { camps = JSON.parse(ls.get('camps')) || []; } catch {}
@@ -30,7 +30,7 @@ function openCamp(id) { // Starts the page fresh so nothing carries over from th
   saveCamps(); ls.set('camp', id); ls.set('me', c.me); history.replaceState(null, '', location.pathname + location.search); location.reload();
 }
 const store = makeStore(window.STAND_CHECK_CONFIG, e => { console.error(e);
-  toast(e.code === 'permission-denied' ? 'The camp database refused that. Check that the security rules were published.' : 'Something didn’t save: ' + (e.message || e)); });
+  toast(e.code === 'permission-denied' ? 'The camp database refused that, so it was undone. An admin may need to do it.' : 'Something didn’t save: ' + (e.message || e)); });
 
 /* ---------- small helpers ---------- */
 const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -43,6 +43,15 @@ const active = () => { const seen = new Set(); return S.checkins.filter(c => !c.
 const geoms = () => S.land.map(l => l.geom);
 let toastT; function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => el.hidden = true, 5000); }
 const put = (col, id, d) => store.set(campId, col, id, d), patch = (col, id, d) => store.update(campId, col, id, d), drop = (col, id) => store.remove(campId, col, id);
+// Every change anyone makes to the camp is written down for all to see. Text is a phrase that follows the person's name.
+const note = text => store.note(campId, rand(16), { at: Date.now(), by: me || null, name: member(me)?.name || '', text: text.slice(0, 300) });
+const called = s => `the ${s.type ? labelOf(s.type).toLowerCase() : wordFor(s)} “${s.name}”`;
+/* Admins are phones, not names, since anyone can tap a name. A person's phones are listed in their own record. */
+const admins = () => S.camp.admins || {}, isAdmin = () => store.uid() in admins();
+const phonesOf = m => Object.keys(m.phones || {}), isAdminName = m => phonesOf(m).some(u => u in admins());
+let claimed = '';
+function claimName() { const m = member(me), u = store.uid(); if (!m || !u || m.phones?.[u] || claimed === campId + me) return; claimed = campId + me; store.entry(campId, 'members', me, 'phones', u, Date.now()); }
+const mayCancel = r => isAdmin() || (r.uid ? r.uid === store.uid() : r.by === me || r.memberId === me);
 function locate() {
   return new Promise((ok, no) => navigator.geolocation ? navigator.geolocation.getCurrentPosition(p => ok({ lng: p.coords.longitude, lat: p.coords.latitude, acc: p.coords.accuracy }),
     e => no(new Error(e.code === 1 ? 'Location is turned off for this app. Turn it on in your phone’s settings, or pick a stand.' : 'Your phone couldn’t find its location. Try again under open sky, or pick a stand.')),
@@ -101,8 +110,10 @@ function setCamp(id) {
     if (col === 'checkins') { S.stale = fromCache; if (!fromCache) ls.set('seen-' + campId, Date.now()); }
     draw(); if (col !== 'members') drawMap(); if (col === 'land') firstView();
     if (col === 'checkins') reportChanges(); if (col === 'stands') reportBooks();
-    if (col === 'members' && !fromCache && !member(me) && !sheet.open) whoSheet();
+    if (col === 'members' && !fromCache) { if (member(me)) claimName(); else if (!sheet.open) whoSheet(); }
   }));
+  S.changes = []; S.noChanges = false;
+  subs.push(store.watch(id, 'changes', rows => { S.changes = rows; if (S.tab === 'log') draw(); }, e => { console.warn(e); S.noChanges = true; draw(); }));
   setTab('board');
 }
 
@@ -152,10 +163,11 @@ const booked = () => { const all = S.stands.filter(s => groupOf(s) === 'stand').
   return all.filter(r => r.to > Date.now()).sort((a, b) => a.from - b.from); };
 const whoIs = r => member(r.memberId)?.name || r.name;
 const dayOf = t => { const n = new Date(), d = new Date(t), gap = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5); return gap === 0 ? 'Today' : gap === 1 ? 'Tomorrow' : d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' }); };
+const logDay = t => new Date(t).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
 const hours = r => `${clock(r.from)} to ${clock(r.to)}`;
 function bookedList(list) {
   const days = new Map(); for (const r of list) { const d = dayOf(r.from); days.set(d, [...(days.get(d) || []), r]); }
-  return [...days].map(([d, rs]) => `<h3 class="day">${d}</h3><ul class="rows">${rs.map(r => `<li>${badge(r.stand.type)}<div class="grow"><b>${esc(whoIs(r))}</b>, ${esc(r.stand.name)}<small>${hours(r)}${r.note ? `<br>${esc(r.note)}` : ''}${r.first ? `<br><b class="err">${esc(whoIs(r.first))} booked this first, so pick another stand or time.</b>` : ''}${r.stand.pending ? '<br><b>Not sent yet</b>' : ''}</small></div><button class="btn" data-act="unbook" data-id="${r.id}">Cancel</button></li>`).join('')}</ul>`).join('');
+  return [...days].map(([d, rs]) => `<h3 class="day">${d}</h3><ul class="rows">${rs.map(r => `<li>${badge(r.stand.type)}<div class="grow"><b>${esc(whoIs(r))}</b>, ${esc(r.stand.name)}<small>${hours(r)}${r.note ? `<br>${esc(r.note)}` : ''}${r.first ? `<br><b class="err">${esc(whoIs(r.first))} booked this first, so pick another stand or time.</b>` : ''}${r.stand.pending ? '<br><b>Not sent yet</b>' : ''}</small></div>${mayCancel(r) ? `<button class="btn" data-act="unbook" data-id="${r.id}">Cancel</button>` : ''}</li>`).join('')}</ul>`).join('');
 }
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const atTime = (day, time) => { const [y, m, d] = day.split('-').map(Number), [h, n] = time.split(':').map(Number); return +new Date(y, m - 1, d, h, n); };
@@ -274,10 +286,17 @@ function weatherView() {
    <div class="nights">${[0, 1, 2, 3, 4, 5, 6].map(i => { const n = new Date(d.getFullYear(), d.getMonth(), d.getDate() + i, 21), x = moon(n); return `<div>${moonIcon(x)}<b>${i ? n.toLocaleDateString([], { weekday: 'short' }) : 'Tonight'}</b><small>${Math.round(x.fraction * 100)}%</small></div>`; }).join('')}</div>
    <p>Next full moon ${day(nextPhase(.5))}. Next new moon ${day(nextPhase(0))}.</p><p class="soft">Worked out on your phone, so this part needs no signal.</p></section>`;
 }
-function logView() {
+const byDay = (rows, at) => { const days = new Map(); for (const c of rows) { const d = new Date(at(c)).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }); days.set(d, [...(days.get(d) || []), c]); } return [...days]; };
+const logPick = () => `<div class="seg logpick" role="group" aria-label="Which log">${[['hunts', 'Hunts'], ['changes', 'Changes']].map(([k, t]) => `<button data-act="logkind" data-t="${k}" aria-pressed="${S.logKind === k}">${t}</button>`).join('')}</div>`;
+function changesView() {
+  if (S.noChanges && !S.changes.length) return '<section><h2>Changes</h2><p class="empty">The change log isn’t turned on yet.</p></section>';
+  if (!S.changes.length) return '<section><h2>Changes</h2><p class="empty">When someone adds, moves or removes anything, it’s listed here for the whole camp to see.</p></section>';
+  return byDay(S.changes, c => c.at).map(([d, cs]) => `<section><h2>${d}</h2><ul class="rows">${cs.map(c => `<li><div><b>${esc(member(c.by)?.name || c.name || 'Someone')}</b> ${esc(c.text)}<small>${clock(c.at)}${c.pending ? '. Not sent yet' : ''}</small></div></li>`).join('')}</ul></section>`).join('');
+}
+function logView() { return logPick() + (S.logKind === 'changes' ? changesView() : huntsView()); }
+function huntsView() {
   if (!S.checkins.length) return '<section><h2>Log</h2><p class="empty">Each check-in and check-out will be listed here.</p></section>';
-  const days = new Map(); for (const c of S.checkins) { const d = new Date(c.inAt).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }); days.set(d, [...(days.get(d) || []), c]); }
-  return [...days].map(([d, cs]) => `<section><h2>${d}</h2><ul class="rows">${cs.map(c => `<li><div><b>${esc(member(c.memberId)?.name || c.name)}</b>, ${esc(c.place)}<small>${clock(c.inAt)} to ${c.outAt ? when(c.outAt) : 'still in the woods'}${c.outBy && c.outBy !== c.memberId ? `, checked out by ${esc(member(c.outBy)?.name || 'someone else')}` : ''}${c.note ? `<br>${esc(c.note)}` : ''}</small></div></li>`).join('')}</ul></section>`).join('');
+  return byDay(S.checkins, c => c.inAt).map(([d, cs]) => `<section><h2>${d}</h2><ul class="rows">${cs.map(c => `<li><div><b>${esc(member(c.memberId)?.name || c.name)}</b>, ${esc(c.place)}<small>${clock(c.inAt)} to ${c.outAt ? when(c.outAt) : 'still in the woods'}${c.outBy && c.outBy !== c.memberId ? `, checked out by ${esc(member(c.outBy)?.name || 'someone else')}` : ''}${c.note ? `<br>${esc(c.note)}` : ''}</small></div></li>`).join('')}</ul></section>`).join('');
 }
 const badge = (t, busy) => `<span class="ico${busy ? ' busy' : t && groupOf({ type: t }) !== 'stand' ? ' ' + groupOf({ type: t }) : ''}">${iconOf(t)}</span>`;
 function standsView() {
@@ -286,23 +305,36 @@ function standsView() {
     return `<li>${badge(s.type, who.length)}<div class="grow"><b>${esc(s.name)}</b><small>${labelOf(s.type)}${who.length ? `<br><b>${esc(who.join(', '))} ${who.length > 1 ? 'are' : 'is'} there now</b>` : ''}${v.state === 'off' ? '<br><b class="err">Off our land</b>' : v.state === 'unsure' ? '<br>Close to the property line' : ''}</small></div><button class="btn" data-act="stand" data-id="${s.id}">Edit</button></li>`; };
   const section = (g, title, none) => { const list = S.stands.filter(s => groupOf(s) === g); return `<section><h2>${title}</h2>${list.length ? `<ul class="rows">${list.map(row).join('')}</ul>` : `<p class="empty">${none}</p>`}</section>`; };
   return `<div class="sticky"><button class="btn go big" data-act="place">${d.length ? `Finish placing ${tally(d)}` : 'Add to the map'}</button></div>${signalNote()}
-  <section><h2>Reservations</h2>${booked().length ? bookedList(booked()) : '<p class="empty" style="margin-bottom:12px">Nobody has reserved a stand.</p>'}<button class="btn main" data-act="book">Reserve a stand</button></section>
+  <section><h2>Reservations</h2>${booked().length ? bookedList(booked()) : '<p class="empty" style="margin-bottom:12px">Nobody has reserved a stand.</p>'}<button class="btn main" data-act="book">Reserve a stand</button><p class="soft" style="margin-top:8px">A reservation can be canceled only from the phone that made it, or by a camp admin.</p></section>
   ${section('stand', 'Our stands', 'No stands yet. Tap the button above, then tap the map wherever there’s a stand.')}
   ${section('feeder', 'Our feeders', 'No feeders yet. Add them the same way, and pick Feeder.')}
   ${section('camera', 'Our trail cameras', 'No cameras yet. Add them the same way, and pick Camera.')}`;
+}
+function adminView() {
+  const list = S.members.filter(isAdminName), any = Object.keys(admins()).length;
+  const about = '<p class="soft" style="margin-top:8px">Admins can cancel anyone’s reservation and choose the other admins. Everything else is open to the whole camp and listed in the Log.</p>';
+  if (!any) return `<p style="margin-bottom:10px">This camp has no admin yet. Whoever runs it should claim it from their own phone.</p><button class="btn main" data-act="claim">I run this camp</button>${about}`;
+  return `<p>${list.length ? esc(list.map(m => m.name).join(', ')) : 'The admin isn’t on the list of people.'}</p>${isAdmin() ? `${list.length < 2 ? '<p class="note" style="margin:10px 0">Name a second admin, so a lost phone doesn’t leave the camp without one.</p>' : ''}<button class="btn" style="margin-top:10px" data-act="adminsheet">Choose admins</button>` : ''}${about}`;
+}
+function adminSheet() {
+  const row = m => { const ph = phonesOf(m), on = ph.filter(u => u in admins()), fresh = ph.length - on.length;
+    const btn = !ph.length ? '' : `${fresh ? `<button class="btn" data-act="mkadmin" data-id="${m.id}">${on.length ? 'Approve new phone' : 'Make admin'}</button>` : ''}${on.length && m.id !== me ? `<button class="btn" data-act="rmadmin" data-id="${m.id}">Remove</button>` : ''}`;
+    return `<li><div><b>${esc(m.name)}${m.id === me ? ' (you)' : ''}</b><small>${!ph.length ? 'Hasn’t opened the updated app yet' : on.length ? `Admin${fresh ? `. ${fresh === 1 ? 'Another phone is' : fresh + ' other phones are'} using this name` : ''}` : 'Not an admin'}</small></div>${btn}</li>`; };
+  openSheet('Choose admins', `<div class="stack"><p>Admins can cancel anyone’s reservation and choose other admins.</p><ul class="rows">${S.members.map(row).join('')}</ul><button class="btn" data-act="close">Close</button></div>`);
 }
 function campView() {
   const total = S.land.reduce((a, l) => a + (l.acres || 0), 0), saved = JSON.parse(ls.get('offline-' + campId) || 'null');
   const row = (a, b, btn) => `<li><div><b>${a}</b>${b ? `<small>${b}</small>` : ''}</div>${btn}</li>`;
   return `${signalNote()}
-  ${store.shared ? `<section><h2>Invite the family</h2><p>Anyone with this code can see and change the board, so share it only with people you hunt with.</p><p class="code">${pretty(campId)}</p><button class="btn main" data-act="invite">Send an invite</button></section>` : ''}
+  ${store.shared ? `<section><h2>Invite the family</h2><p>Anyone with this code can see and change the board, so share it only with people you hunt with. Changes are listed in the Log.</p><p class="code">${pretty(campId)}</p><button class="btn main" data-act="invite">Send an invite</button></section>` : ''}
   <section><h2>Your camps</h2>${campList()}<button class="btn" data-act="another">Join or start another camp</button></section>
   ${alertView()}
   <section><h2>Our land</h2>${S.land.length ? `<p style="margin-bottom:8px">${S.land.length} ${S.land.length === 1 ? 'property' : 'properties'}, ${Math.round(total)} acres</p><ul class="rows">${S.land.map(l => row(esc(l.owner), `${acres(l.acres)}, ${esc(l.county)}`, `<button class="btn" data-act="showland" data-id="${l.id}">Show</button>`)).join('')}</ul>` : '<p class="empty" style="margin-bottom:12px">Mark the land you’re allowed to hunt. The app then warns anyone who’s off it.</p>'}
    <div class="pair"><button class="btn main" data-act="find">Find land by owner</button><button class="btn" data-act="gomap">Pick it on the map</button></div></section>
   <section><h2>Map without signal</h2><p style="margin-bottom:10px">${saved ? `Saved on this phone ${new Date(saved.at).toLocaleDateString()}.` : 'Do this on Wi-Fi before you leave the house. Each phone saves its own copy.'}</p><button class="btn ${saved ? '' : 'main'}" data-act="save" ${S.land.length || S.stands.length ? '' : 'disabled'}>${saved ? 'Save it again' : 'Save our land to this phone'}</button>${S.land.length || S.stands.length ? '' : '<p class="soft">Add your land first.</p>'}</section>
   <section><h2>Google Earth</h2><p style="margin-bottom:10px">Save your land, stands, feeders and cameras as a file you can open in Google Earth. Anyone you send it to can see where they all are.</p><button class="btn" data-act="kml" ${S.land.length || S.stands.length ? '' : 'disabled'}>Save a Google Earth file</button></section>
-  <section><h2>People</h2><ul class="rows">${S.members.map(m => row(esc(m.name) + (m.id === me ? ' (you)' : ''), esc(m.phone), `<button class="btn" data-act="person" data-id="${m.id}">Edit</button>`)).join('')}</ul><button class="btn" data-act="person">Add someone without a phone</button></section>
+  <section><h2>Admins</h2>${adminView()}</section>
+  <section><h2>People</h2><ul class="rows">${S.members.map(m => row(esc(m.name) + (m.id === me ? ' (you)' : ''), [isAdminName(m) ? 'Admin' : '', esc(m.phone)].filter(Boolean).join(', '), `<button class="btn" data-act="person" data-id="${m.id}">Edit</button>`)).join('')}</ul><button class="btn" data-act="person">Add someone without a phone</button></section>
   ${alertsOn ? `<section><h2>Suggestion box</h2><p style="margin-bottom:10px">Have an idea, or did something not work? Tell Chris, who runs Stand Check.</p><button class="btn main" data-act="idea">Make a suggestion</button></section>` : ''}
   <section><h2>About the property lines</h2><p>Mississippi lines come from the ${YEAR} statewide parcel map, built from county tax maps. Alabama lines come from each county’s own map, and ${ALABAMA.filter(c => c.url).length} of its ${ALABAMA.length} counties are covered so far. They can be out of date or off by many yards, and they are not a survey. Go by the posted lines, and ask the landowner when it’s close.</p><p style="margin-top:8px">This app stores a location only when someone checks in or adds a stand. It never follows you.</p></section>
   <button class="btn bad" data-act="leave">Remove this camp from this phone</button>`;
@@ -434,6 +466,7 @@ function showParcels(ps, note = '') {
 function saveLand(p) {
   const { id, layer, fid, owner, parcel, acres, county, str } = p, geometry = JSON.stringify(p.geometry);
   if (geometry.length > 9e5) { toast('That property’s outline is too large to save.'); return; }
+  note(`added ${owner}, ${acres ? `${Math.round(acres * 10) / 10} acres` : 'acres not listed'}, to our land`);
   put('land', id, { layer, fid, owner, parcel, acres, county, str, geometry });
 }
 function toggleGps() {
@@ -527,10 +560,17 @@ function drawPlacing() {
 }
 document.addEventListener('input', e => { if (e.target.id !== 'dname' || !P[sel]) return; P[sel].name = e.target.value; P[sel].auto = false; keep(); });
 document.addEventListener('change', e => { if (e.target.id === 'dname') drawDrafts(); });
+function noteEdit(was, now) {
+  if (was.name !== now.name) note(`renamed ${called(was)} to “${now.name}”`);
+  if ((was.type || null) !== (now.type || null)) note(`changed “${now.name}” from ${labelOf(was.type).toLowerCase()} to ${labelOf(now.type).toLowerCase()}`);
+}
 function savePlaced() {
   const said = tally(P), one = P[0], moving = S.moving;
+  const from = moving && S.stands.find(x => x.id === moving);
   P.forEach((s, i) => { const name = s.name.trim() || (TYPES[s.type] ? autoName(s.type, names()) : 'Stand'); s.name = name;
-    const d = { name, type: s.type || null, lat: s.lat, lng: s.lng, acc: Math.round(s.acc || 0) }; moving ? patch('stands', s.id, d) : put('stands', s.id, d); });
+    const d = { name, type: s.type || null, lat: s.lat, lng: s.lng, acc: Math.round(s.acc || 0) }; moving ? patch('stands', s.id, d) : put('stands', s.id, d);
+    if (!moving) note(`added ${called(d)}`);
+    else if (from) { const yd = Math.round(map.distance([from.lat, from.lng], [d.lat, d.lng]) * 1.09361); if (yd) note(`moved ${called(from)} about ${yd.toLocaleString()} yard${yd === 1 ? '' : 's'}`); noteEdit(from, d); } });
   endPlacing(); toast(moving ? `${one.name} saved` : `Saved ${said}`);
 }
 function leavePlacing(tab) {
@@ -570,16 +610,20 @@ const acts = {
   textit: d => { location.href = 'sms:?&body=' + encodeURIComponent(textBody(S.checkins.find(c => c.id === d.id))); },
   show: d => { setTab(innerWidth < 900 ? 'map' : S.tab); setTimeout(() => map.setView([+d.lat, +d.lng], 16), 50); },
   due: d => { sheet.querySelector('[name=due]').value = d.t; },
-  iam: d => { setMe(d.id); refreshAlerts(); closeSheet(); draw(); },
+  iam: d => { setMe(d.id); claimName(); refreshAlerts(); closeSheet(); draw(); },
   gps: async () => { if (!S.mode) return toggleGps(); try { const p = await locate(); map.setView([p.lat, p.lng], 17); } catch (e) { toast(e.message); } },
   base: d => { if (d.t === kind) return; map.removeLayer(bases[kind]); kind = d.t; ls.set('base', kind); bases[kind].addTo(map); inkLines(); drawMapUi(); if (kind === 'street' && !navigator.onLine) toast('The street map needs signal. Aerial and Topo work where you’ve saved them.'); },
   public: () => { pubOn = !pubOn; ls.set('public', pubOn ? 1 : 0); if (pubOn) showPub(); else pub.hide(); drawMapUi(); },
   wind: () => { S.wind = S.wind == null ? 0 : null; if (S.wind != null) loadWx(); drawMapUi(); drawWind(); },
   windmap: () => { S.wind = 0; toMap(() => { if (S.stands.length || S.land.length) fit(campBounds()); drawMapUi(); drawWind(); }); }, wxload: () => loadWx(true),
   earth: () => { const c = map.getCenter(); window.open(earthUrl(c.lat, c.lng, Math.min(4e5, 156543 * Math.cos(c.lat * Math.PI / 180) / 2 ** map.getZoom() * map.getSize().y * 1.6)), '_blank', 'noopener'); }, kml: saveKml,
+  logkind: d => { S.logKind = d.t; draw(); }, adminsheet: adminSheet,
+  claim: () => { if (!member(me)) return whoSheet(); ask('Do you run this camp?', 'You’ll be its first admin. Do this only if you’re the one in charge, because after this only an admin can choose the others.', 'Yes, make me the admin', () => { if (Object.keys(admins()).length) return toast('Someone already claimed it.'); store.admin(campId, store.uid(), true); note('became the camp’s first admin'); toast('You’re the admin of this camp'); }); },
+  mkadmin: d => { const m = member(d.id), more = isAdminName(m), n = phonesOf(m).filter(u => !(u in admins())).length; ask(more ? `Approve ${m.name}’s new phone?` : `Make ${m.name} an admin?`, more ? `Approve it only if ${m.name} told you about a new phone. Anyone can tap a name on their own phone.` : `${n > 1 ? `${n} phones are using ${m.name}’s name, and all of them become admins. Check that they’re all theirs. ` : ''}${m.name} will be able to cancel anyone’s reservation and choose admins.`, more ? 'Yes, approve it' : 'Make admin', () => { phonesOf(m).forEach(u => u in admins() || store.admin(campId, u, true)); note(more ? `approved a new admin phone for ${m.name}` : `made ${m.name} an admin`); toast(more ? 'Phone approved' : `${m.name} is an admin`); }); },
+  rmadmin: d => { const m = member(d.id); ask(`Remove ${m.name} as an admin?`, 'They stay in the camp and keep everything else.', 'Remove as admin', () => { phonesOf(m).forEach(u => u in admins() && store.admin(campId, u, false)); note(`removed ${m.name} as an admin`); }, true); },
   idea: ideaSheet, book: d => bookSheet(d.id),
   slot: d => { const f = sheet.querySelector('[data-form=book]'); if (!f.day.value) return; [f.from.value, f.to.value] = slot(f.day.value, d.s); avail(); },
-  unbook: d => { const r = booked().find(r => r.id === d.id); if (!r) return; const yours = r.memberId === me || r.by === me; ask('Cancel this reservation?', `${whoIs(r)}, ${r.stand.name}, ${dayOf(r.from)}, ${hours(r)}.${yours ? '' : ` Check with ${whoIs(r)} first.`}`, 'Yes, cancel it', () => { setBook(r.stand.id, r.id, null); toast('Reservation canceled'); }, true); sheet.querySelector('.stack > .btn:last-child').textContent = 'Keep it'; },
+  unbook: d => { const r = booked().find(r => r.id === d.id); if (!r) return; if (!mayCancel(r)) return toast(`Only the phone that made this reservation, or an admin, can cancel it.`); const yours = r.memberId === me || r.by === me; ask('Cancel this reservation?', `${whoIs(r)}, ${r.stand.name}, ${dayOf(r.from)}, ${hours(r)}.${yours ? '' : ` Check with ${whoIs(r)} first.`}`, 'Yes, cancel it', () => { setBook(r.stand.id, r.id, null); note(`canceled ${r.memberId === me ? 'their own' : whoIs(r) + '’s'} reservation for “${r.stand.name}”, ${logDay(r.from)}, ${hours(r)}${yours ? '' : ', as an admin'}`); toast('Reservation canceled'); }, true); sheet.querySelector('.stack > .btn:last-child').textContent = 'Keep it'; },
   alerton: () => { if (!member(me)) return whoSheet(); const p = { in: true, out: true, late: true, book: true }, id = campId; alertWork('Turning on', async () => { await alerts.turnOn(id, me, p); keepPrefs(p); }, 'Alerts are on. Send a test to be sure.'); },
   alertoff: () => { const id = campId; alertWork('Turning off', async () => { await alerts.turnOff(id); keepPrefs(null); ls.set('alertmark-' + id, null); }, 'Alerts are off for this camp'); },
   alerttest: () => { const id = campId; alertWork('Sending', () => alerts.test(id), 'Test sent. It should show up in a few seconds.'); },
@@ -591,10 +635,14 @@ const acts = {
   ddel: () => { P.splice(sel, 1); sel = P.length - 1; keep(); drawDrafts(); drawPlacing(); },
   dgps: async (d, b) => { b.disabled = true; b.textContent = 'Finding you'; try { const p = await locate(); if (S.mode !== 'stand') return; dropPin(p, p.acc); map.setView([p.lat, p.lng], Math.max(17, map.getZoom())); } catch (e) { toast(e.message); if (S.mode === 'stand') drawPlacing(); } },
   etype: d => { S.editType = d.t; sheet.querySelectorAll('.types button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === d.t)); },
-  stand: d => standSheet(d.id), dropstand: d => ask(`Remove this ${wordFor(S.stands.find(s => s.id === d.id))}?`, booked().some(r => r.stand.id === d.id) ? 'It disappears from everyone’s map, and its reservations are canceled.' : 'It disappears from everyone’s map.', 'Remove it', () => { const lost = booked().filter(r => r.stand.id === d.id); drop('stands', d.id); lost.forEach(r => bookNews(d.id, r.id, true)); }, true),
-  person: d => personSheet(d.id), dropperson: d => ask(`Remove ${member(d.id).name}?`, 'Their past check-ins stay in the log.', 'Remove', () => { checkOutQuiet(d.id); S.stands.forEach(s => Object.entries(s.res || {}).forEach(([id, r]) => r.memberId === d.id && (r.to > Date.now() ? setBook(s.id, id, null) : store.entry(campId, 'stands', s.id, 'res', id, null)))); drop('members', d.id); }, true),
+  stand: d => standSheet(d.id), dropstand: d => {
+    const s = S.stands.find(s => s.id === d.id), up = booked().filter(r => r.stand.id === d.id), kept = up.filter(r => !mayCancel(r));
+    if (kept.length) return openSheet(`${s.name} is reserved`, `<div class="stack"><p>${esc([...new Set(kept.map(whoIs))].join(' and '))} ${kept.length > 1 ? 'have reservations' : `has it ${dayOf(kept[0].from) === 'Today' ? 'today' : dayOf(kept[0].from)}, ${hours(kept[0])}`}. Removing the ${wordFor(s)} would cancel ${kept.length > 1 ? 'them' : 'that'}, so ask them or an admin first.</p><button class="btn main" data-act="close">OK</button></div>`);
+    ask(`Remove this ${wordFor(s)}?`, `It disappears from everyone’s map${up.length ? ', and its reservations are canceled' : ''}. The camp will see that you removed it.`, 'Remove it', () => {
+      Object.keys(s.res || {}).forEach(id => store.entry(campId, 'stands', d.id, 'res', id, null)); drop('stands', d.id); up.forEach(r => bookNews(d.id, r.id, true)); note(`removed ${called(s)}${up.length ? ` and its ${up.length === 1 ? 'reservation' : up.length + ' reservations'}` : ''}`); }, true); },
+  person: d => personSheet(d.id), dropperson: d => ask(`Remove ${member(d.id).name}?`, 'Their past check-ins stay in the log.', 'Remove', () => { checkOutQuiet(d.id); S.stands.forEach(s => Object.entries(s.res || {}).forEach(([id, r]) => r.memberId === d.id && mayCancel(r) && (r.to > Date.now() ? setBook(s.id, id, null) : store.entry(campId, 'stands', s.id, 'res', id, null)))); note(`removed ${member(d.id).name} from the people`); drop('members', d.id); }, true),
   addland: d => { const p = S.found[d.i]; saveLand(p); closeSheet(); toast(`Added ${p.owner} to our land`); },
-  dropland: d => { drop('land', d.id); closeSheet(); toast('Removed from our land'); },
+  dropland: d => { const l = S.land.find(l => l.id === d.id); if (l) note(`removed ${l.owner}, ${acres(l.acres)}, from our land`); drop('land', d.id); closeSheet(); toast('Removed from our land'); },
   showland: d => { const l = S.land.find(l => l.id === d.id); setTab(innerWidth < 900 ? 'map' : S.tab); setTimeout(() => { fit(bounds(geomPoints(l.geom))); }, 50); },
   find: findSheet, save: saveOffline,
   hit: async (d, b) => { const p = S.hits[d.i]; b.disabled = true; b.textContent = 'Loading'; try { const f = await parcelById(p.layer, p.fid); if (!f) throw 0; S.found = [f]; closeSheet(); setTab(innerWidth < 900 ? 'map' : S.tab); setTimeout(() => { fit(bounds(geomPoints(f.geometry))); showParcels([f]); }, 60); } catch { b.disabled = false; b.textContent = 'Open'; toast('That one didn’t load. Try again.'); } },
@@ -615,15 +663,18 @@ const forms = {
     if (taken) throw new Error(`${taken.memberId === me ? 'You already have' : whoIs(taken) + ' has'} ${st.name} then, ${hours(taken)}. Pick another stand or time.`);
     if (other) throw new Error(`${who === me ? 'You already have' : m.name + ' already has'} ${other.stand.name} reserved, ${hours(other)}. Cancel that one first.`);
     for (const [id, r] of Object.entries(st.res || {})) if (r.to < Date.now() - 7 * 864e5) store.entry(campId, 'stands', st.id, 'res', id, null); // Tidy up old ones.
-    setBook(st.id, rand(12), { memberId: who, name: m.name, from, to, note: f.note.value.trim(), by: me || null, at: Date.now() });
+    setBook(st.id, rand(12), { memberId: who, name: m.name, from, to, note: f.note.value.trim(), by: me || null, at: Date.now(), ...(store.uid() ? { uid: store.uid() } : {}) });
+    note(`reserved “${st.name}”${who === me ? '' : ` for ${m.name}`}, ${logDay(from)}, ${hours({ from, to })}`);
     closeSheet(); toast(navigator.onLine ? `${st.name} is reserved for ${who === me ? 'you' : m.name}` : 'Saved on this phone. No signal, so the family can’t see it yet.'); },
   async idea(f) { if (!navigator.onLine) throw new Error('No signal right now. Your message is saved here, so come back and send it later.');
     await alerts.suggest(campId, { text: f.text.value, reply: f.reply.value.trim(), member: me, device: phoneKind(), version: VERSION }); ls.set('idea', null); closeSheet(); toast('Sent to Chris. Thank you!'); },
   async create(f) { const id = rand(12); await store.createCamp(id, { name: f.name.value.trim(), createdAt: Date.now() }); openCamp(id); },
   async join(f) { const id = f.code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (id.length !== 12 || !(await store.campExists(id))) throw new Error('No camp has that code. Check it against the invite.'); openCamp(id); },
-  newme(f) { const id = rand(12); put('members', id, { name: f.name.value.trim(), phone: f.phone.value.trim() }); setMe(id); closeSheet(); draw(); },
-  person(f) { const id = f.dataset.id || rand(12); put('members', id, { name: f.name.value.trim(), phone: f.phone.value.trim() }); closeSheet(); },
-  stand(f) { patch('stands', f.dataset.id, { name: f.name.value.trim(), type: S.editType || null }); closeSheet(); toast(`${f.name.value.trim()} saved`); },
+  newme(f) { const id = rand(12); const u = store.uid(); put('members', id, { name: f.name.value.trim(), phone: f.phone.value.trim(), ...(u ? { phones: { [u]: Date.now() } } : {}) }); setMe(id); store.note(campId, rand(16), { at: Date.now(), by: id, name: f.name.value.trim(), text: 'joined the camp' }); closeSheet(); draw(); },
+  person(f) { const was = member(f.dataset.id), id = f.dataset.id || rand(12), d = { name: f.name.value.trim(), phone: f.phone.value.trim() };
+    if (was) { patch('members', id, d); if (was.name !== d.name) note(`renamed ${was.name} to ${d.name}`); if ((was.phone || '') !== d.phone) note(`changed the phone number for ${d.name}`); } else { put('members', id, d); note(`added ${d.name} to the people`); }
+    closeSheet(); },
+  stand(f) { const was = S.stands.find(s => s.id === f.dataset.id); if (was) noteEdit(was, { name: f.name.value.trim(), type: S.editType || null }); patch('stands', f.dataset.id, { name: f.name.value.trim(), type: S.editType || null }); closeSheet(); toast(`${f.name.value.trim()} saved`); },
   checkin(f) { keepForm(); const p = place(); if (!p) throw new Error('Pick where you’ll be.'); if (!D.who) throw new Error('Everyone is already checked in.');
     const v = verdict(p, 'That’s'), busy = active().filter(c => p.standId && c.standId === p.standId), warn = [];
     if (busy.length) warn.push(`${busy.map(c => c.name).join(', ')} is already at ${p.name}.`);
@@ -638,7 +689,7 @@ document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, b = f.querySelector('button:not([type=button])'), err = f.querySelector('.err'), t = b.textContent; if (err) err.textContent = ''; b.disabled = true;
   if (['find', 'join', 'create', 'idea'].includes(f.dataset.form)) b.textContent = { find: 'Searching', idea: 'Sending' }[f.dataset.form] || 'One moment';
   try { await forms[f.dataset.form](f); } catch (x) { console.error(x);
-    const m = x.name === 'TimeoutError' ? 'The parcel server took too long. Try again.' : ['unavailable', 'auth/network-request-failed'].includes(x.code) || x.name === 'TypeError' ? 'This step needs signal. Try again when you’re connected.' : x.code === 'permission-denied' ? 'The database refused that. Check that the security rules were published.' : /^auth\//.test(x.code) ? 'Couldn’t sign in to the database. Check that Anonymous sign-in is turned on.' : x.message || 'That didn’t work. Try again.'; if (err) err.textContent = m; else toast(m); }
+    const m = x.name === 'TimeoutError' ? 'The parcel server took too long. Try again.' : ['unavailable', 'auth/network-request-failed'].includes(x.code) || x.name === 'TypeError' ? 'This step needs signal. Try again when you’re connected.' : x.code === 'permission-denied' ? 'The camp database refused that. Try again, or ask an admin.' : /^auth\//.test(x.code) ? 'Couldn’t sign in to the database. Check that Anonymous sign-in is turned on.' : x.message || 'That didn’t work. Try again.'; if (err) err.textContent = m; else toast(m); }
   b.disabled = false; b.textContent = t;
 });
 addEventListener('online', draw); addEventListener('offline', draw);

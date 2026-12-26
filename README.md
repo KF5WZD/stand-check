@@ -61,6 +61,10 @@ Alabama has no statewide parcel map, so the app reads each county’s own public
 
 Left out: 16th section school land (mostly leased), military bases, city and county parks, and scattered federal farm tracts. Outlines are simplified to about 4 meters and aren’t a survey.
 
+## Admins and the change log
+
+Whoever starts a camp is its first admin. In a camp made before version 1.12, the person who runs it taps **I run this camp** on the Camp tab. A reservation can be canceled only from the phone that made it, or by an admin. Everything else is open to the whole camp, and each change is listed under **Log**, then **Changes**. The database enforces the reservation, admin and log rules, so `firestore.rules` has to be published again after this update. If a camp loses its only admin phone, delete the `admins` field on the camp’s record in the Firebase console, then claim it again.
+
 ## Phone alerts
 
 The `alerts` folder is a small Cloudflare Worker that sends the notices. To set it up: in Cloudflare, open **Workers & Pages**, create an application by importing this repo, set the root directory (or path) to `alerts`, keep the name `stand-check-alerts`, and deploy. Then put its `workers.dev` address in `STAND_CHECK_ALERTS` in `config.js`. It makes its own signing keys on first run, and any later change to `alerts` on `main` deploys by itself. To change the late time, edit `LATE_MINUTES` in `alerts/wrangler.jsonc` and the wording in `src/alerts.js`.
@@ -71,4 +75,4 @@ Suggestions go to the same Worker, which emails them through [Resend](https://re
 
 ## Change the code
 
-`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v20` in `sw.js`.
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v21` in `sw.js`.

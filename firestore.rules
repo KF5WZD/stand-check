@@ -3,14 +3,49 @@ service cloud.firestore {
   match /databases/{database}/documents {
     // A camp's 12-character code is its key. Camps can be opened by code but never listed.
     match /camps/{camp} {
-      allow get: if request.auth != null;
-      allow create, update: if request.auth != null && camp.size() == 12
-        && request.resource.data.name is string && request.resource.data.name.size() <= 60;
+      function signedIn() { return request.auth != null; }
+      function nameOk() { return request.resource.data.name is string && request.resource.data.name.size() <= 60; }
+      function justMe(list) { return list.keys().hasOnly([request.auth.uid]); }
+      function isAdmin() { return request.auth.uid in get(/databases/$(database)/documents/camps/$(camp)).data.get('admins', {}); }
+
+      allow get: if signedIn();
+      allow create: if signedIn() && camp.size() == 12 && nameOk() && justMe(request.resource.data.get('admins', {}));
+      // Only an admin can change who the admins are, and there's always at least one.
+      // A camp with no admin yet can be claimed by one person.
+      allow update: if signedIn() && nameOk() && (
+        request.resource.data.get('admins', {}) == resource.data.get('admins', {})
+        || (request.auth.uid in resource.data.get('admins', {}) && request.resource.data.get('admins', {}).size() > 0)
+        || (resource.data.get('admins', {}).size() == 0 && justMe(request.resource.data.get('admins', {}))));
+
       match /{col}/{item} {
-        allow read: if request.auth != null && col in ['members', 'stands', 'land', 'checkins'];
-        allow create, update: if request.auth != null && col in ['members', 'stands', 'land', 'checkins'];
+        allow read: if signedIn() && col in ['members', 'land', 'checkins'];
+        allow create, update: if signedIn() && col in ['members', 'land', 'checkins'];
         // The log of who went where can't be erased.
-        allow delete: if request.auth != null && col in ['members', 'stands', 'land'];
+        allow delete: if signedIn() && col in ['members', 'land'];
+      }
+
+      match /stands/{stand} {
+        // A reservation can be changed or canceled only from the phone that made it, or by an admin.
+        // Ones that are over, or that were made before phones were recorded, are open to anyone.
+        function mine(r) { return !('uid' in r) || r.uid == request.auth.uid || r.to < request.time.toMillis(); }
+        function reservationsSafe() {
+          let was = resource.data.get('res', {});
+          let change = request.resource.data.get('res', {}).diff(was);
+          let gone = change.removedKeys().union(change.changedKeys());
+          let one = request.resource.data.get('resEdit', '');
+          return gone.size() == 0 || (gone.hasOnly([one]) && mine(was[one])) || isAdmin();
+        }
+        allow read, create: if signedIn();
+        allow update: if signedIn() && reservationsSafe();
+        // Removing a stand would cancel its reservations, so those have to be cleared first.
+        allow delete: if signedIn() && (resource.data.get('res', {}).size() == 0 || isAdmin());
+      }
+
+      // Who added, moved or removed what. Entries can be added but never changed or erased.
+      match /changes/{item} {
+        allow read: if signedIn();
+        allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+          && request.resource.data.at is number && request.resource.data.text is string && request.resource.data.text.size() <= 300;
       }
     }
   }

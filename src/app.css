@@ -82,6 +82,7 @@ textarea{width:100%;font:inherit;font-weight:400;font-size:18px;color:inherit;pa
 .mapfoot{padding-bottom:30px;display:grid;gap:8px}
 .mapfoot .mapbtns{padding:0}
 .seg{display:flex;background:var(--tag);border-radius:5px;overflow:hidden}
+.logpick{margin-bottom:16px}.logpick button{flex:1}
 .seg button{border:0;background:none;padding:0 13px;min-height:46px;font-weight:600}
 .seg [aria-pressed=true]{background:var(--spruce);color:var(--on-spruce)}
 .mapbtns .btn[aria-pressed=true]{background:#3E86C6;border-color:#3E86C6;color:#fff}

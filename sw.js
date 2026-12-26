@@ -1,5 +1,5 @@
 // Keeps the app and map working without signal.
-const SHELL = 'shell-v20', RECENT = 'tiles-recent', MAX_RECENT = 800;
+const SHELL = 'shell-v21', RECENT = 'tiles-recent', MAX_RECENT = 800;
 const FILES = ['./', 'index.html', 'app.js', 'app.css', 'config.js', 'public-land.json', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/badge-96.png',
   'fonts/barlow-400.woff2', 'fonts/barlow-600.woff2', 'fonts/barlow-sc-700.woff2'];
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'no-cache' })))).then(() => self.skipWaiting())));

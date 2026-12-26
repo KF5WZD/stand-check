@@ -19,23 +19,30 @@ function cloud(cfg, onError) {
   return {
     shared: true,
     campExists: id => inTime(signIn().then(() => getDocFromServer(doc(db, 'camps', id)))).then(s => s.exists()),
-    createCamp: (id, data) => inTime(signIn().then(() => setDoc(doc(db, 'camps', id), data))),
+    // This phone's own id in the database. Whoever starts a camp is its first admin.
+    uid: () => auth.currentUser?.uid || null,
+    createCamp: (id, data) => inTime(signIn().then(u => setDoc(doc(db, 'camps', id), { ...data, admins: { [u.uid]: Date.now() } }))),
+    admin: (id, who, on) => send(updateDoc(doc(db, 'camps', id), new FieldPath('admins', who), on ? Date.now() : deleteField())),
+    // The change log is a record, not a gate: if it can't be written, the change itself still goes through.
+    note: (id, key, data) => { signIn().then(u => setDoc(doc(db, 'camps', id, 'changes', key), { ...data, uid: u.uid })).catch(e => console.warn(e)); },
     watchCamp: (id, cb) => onSnapshot(doc(db, 'camps', id), s => s.exists() && cb(s.data()), onError),
-    watch(id, col, cb) {
+    watch(id, col, cb, fail = onError) {
       let q = collection(db, 'camps', id, col);
       if (col === 'checkins') q = query(q, orderBy('inAt', 'desc'), limit(300));
+      if (col === 'changes') q = query(q, orderBy('at', 'desc'), limit(300));
       return onSnapshot(q, { includeMetadataChanges: true }, s => cb(
-        s.docs.map(d => ({ ...d.data(), id: d.id, pending: d.metadata.hasPendingWrites })), s.metadata.fromCache), onError);
+        s.docs.map(d => ({ ...d.data(), id: d.id, pending: d.metadata.hasPendingWrites })), s.metadata.fromCache), fail);
     },
     set: (id, col, key, data) => send(setDoc(doc(db, 'camps', id, col, key), data)),
     update: (id, col, key, data) => send(updateDoc(doc(db, 'camps', id, col, key), data)),
     // One entry inside a record, so two phones adding entries at once don't erase each other's.
-    entry: (id, col, key, field, sub, value) => send(updateDoc(doc(db, 'camps', id, col, key), new FieldPath(field, sub), value ?? deleteField())),
+    // Reservations also say which one was touched, so the database can check that it's yours.
+    entry: (id, col, key, field, sub, value) => send(updateDoc(doc(db, 'camps', id, col, key), new FieldPath(field, sub), value ?? deleteField(), ...(field === 'res' ? ['resEdit', sub] : []))),
     remove: (id, col, key) => send(deleteDoc(doc(db, 'camps', id, col, key)))
   };
 }
 function local() {
-  const KEY = 'standcheck-local', subs = new Set();
+  const KEY = 'standcheck-local', subs = new Set(), phone = () => localStorage.getItem('standcheck-phone') || 'this-phone';
   const read = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
   const write = d => { localStorage.setItem(KEY, JSON.stringify(d)); subs.forEach(f => f()); };
   const edit = (id, col, fn) => { const d = read(); const c = d[id] ??= { camp: {} }; fn(c[col] ??= {}); write(d); };
@@ -44,11 +51,14 @@ function local() {
   return {
     shared: false,
     campExists: async id => id in read(),
-    createCamp: async (id, data) => { const d = read(); d[id] = { camp: data }; write(d); },
+    uid: phone,
+    createCamp: async (id, data) => { const d = read(); d[id] = { camp: { ...data, admins: { [phone()]: Date.now() } } }; write(d); },
+    admin: (id, who, on) => { const d = read(), a = (d[id] ??= { camp: {} }).camp.admins ??= {}; if (on) a[who] = Date.now(); else delete a[who]; write(d); },
+    note: (id, key, data) => edit(id, 'changes', c => { c[key] = { ...data, uid: phone() }; }),
     watchCamp: (id, cb) => sub(() => cb(read()[id]?.camp || {})),
     watch: (id, col, cb) => sub(() => {
       const rows = Object.entries(read()[id]?.[col] || {}).map(([k, v]) => ({ ...v, id: k, pending: false }));
-      cb(col === 'checkins' ? rows.sort((a, b) => b.inAt - a.inAt) : rows, false);
+      cb(col === 'checkins' ? rows.sort((a, b) => b.inAt - a.inAt) : col === 'changes' ? rows.sort((a, b) => b.at - a.at) : rows, false);
     }),
     set: (id, col, key, data) => edit(id, col, c => { c[key] = data; }),
     update: (id, col, key, data) => edit(id, col, c => { Object.assign(c[key] ??= {}, data); }),
