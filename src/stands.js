@@ -1,4 +1,4 @@
-// The four stand types, plus feeders. Feeders sit in the same list but nobody checks in to one. Icons are drawn on a 48 x 48 grid in the current text colour.
+// Stand types, plus feeders and trail cameras. All are stored together; people only check in to stands. Icons are drawn on a 48 x 48 grid in the current text colour.
 const svg = d => `<svg viewBox="0 0 48 48" fill="currentColor" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const line = (d, w) => `<path fill="none" stroke-width="${w}" d="${d}"/>`;
 export const TYPES = {
@@ -11,7 +11,9 @@ export const TYPES = {
   // A ladder leaning up to a seat against a tree.
   ladder: { label: 'Ladder stand', short: 'Ladder', icon: svg(`<path stroke="none" d="M34 2h9v44h-9z"/>${line('M16 17h18M18 17V8', 3.6)}${line('M17 18 5 45M27 18 15 45M15 24h9M12 31h9M9 38h9', 2.8)}`) },
   // A barrel on tripod legs, throwing corn.
-  feeder: { label: 'Feeder', short: 'Feeder', icon: svg(`<path stroke="none" d="M12 3h24v4H12zM14 8.5h20V22l-6 6h-8l-6-6z"/>${line('M14 21 6 45M34 21l8 24', 2.8)}<path stroke="none" d="M22 29h4v3h-4z"/>${['16 37', '24 36.5', '32 37', '19 43', '29 43'].map(p => `<circle stroke="none" cx="${p.split(' ')[0]}" cy="${p.split(' ')[1]}" r="1.9"/>`).join('')}`) }
+  feeder: { group: 'feeder', label: 'Feeder', short: 'Feeder', icon: svg(`<path stroke="none" d="M12 3h24v4H12zM14 8.5h20V22l-6 6h-8l-6-6z"/>${line('M14 21 6 45M34 21l8 24', 2.8)}<path stroke="none" d="M22 29h4v3h-4z"/>${['16 37', '24 36.5', '32 37', '19 43', '29 43'].map(p => `<circle stroke="none" cx="${p.split(' ')[0]}" cy="${p.split(' ')[1]}" r="1.9"/>`).join('')}`) },
+  // A camera strapped to a tree.
+  camera: { group: 'camera', label: 'Trail camera', short: 'Camera', icon: svg(`<path stroke="none" d="M17 2h14v6H17zM17 40h14v6H17z"/><path stroke="none" fill-rule="evenodd" d="M12 10h24a3 3 0 0 1 3 3v22a3 3 0 0 1-3 3H12a3 3 0 0 1-3-3V13a3 3 0 0 1 3-3zM24 18.5a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM14 13v2.6h20V13z"/><circle stroke="none" cx="24" cy="25.5" r="3.6"/>${line('M4 20v9M44 20v9', 3)}`) }
 };
 const plain = svg('<path stroke="none" d="M24 8 40 24 24 40 8 24z"/>');
 export const iconOf = t => TYPES[t]?.icon || plain;
@@ -22,10 +24,11 @@ export function autoName(type, taken) {
   while (used.has(`${TYPES[type].label} ${i}`.toLowerCase())) i++;
   return `${TYPES[type].label} ${i}`;
 }
-export const isFeeder = s => s?.type === 'feeder';
-export const wordFor = s => isFeeder(s) ? 'feeder' : 'stand';
-// "3 stands and 1 feeder"
+export const groupOf = s => TYPES[s?.type]?.group || 'stand';
+export const GROUPS = { stand: ['stand', 'stands'], feeder: ['feeder', 'feeders'], camera: ['camera', 'cameras'] };
+export const wordFor = s => GROUPS[groupOf(s)][0];
+// "3 stands, 1 feeder and 2 cameras"
 export function tally(list) {
-  const f = list.filter(isFeeder).length, n = list.length - f, say = (k, w) => k ? `${k} ${w}${k > 1 ? 's' : ''}` : '';
-  return [say(n, 'stand'), say(f, 'feeder')].filter(Boolean).join(' and ');
+  const said = Object.entries(GROUPS).map(([g, w]) => [list.filter(s => groupOf(s) === g).length, w]).filter(([n]) => n).map(([n, w]) => `${n} ${w[n > 1 ? 1 : 0]}`);
+  return said.length > 1 ? said.slice(0, -1).join(', ') + ' and ' + said.at(-1) : said[0] || '';
 }

@@ -2,7 +2,7 @@ import L from 'leaflet';
 import { landCheck, bounds, geomPoints, polys, pad, tilesIn, sunset } from './geo.js';
 import { YEAR, COUNTIES, parcelTile, baseTile, parcelsAt, parcelsByOwner, parcelById } from './parcels.js';
 import { makeStore } from './store.js';
-import { TYPES, iconOf, labelOf, autoName, isFeeder, wordFor, tally } from './stands.js';
+import { TYPES, iconOf, labelOf, autoName, groupOf, wordFor, tally } from './stands.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -142,14 +142,16 @@ function logView() {
   const days = new Map(); for (const c of S.checkins) { const d = new Date(c.inAt).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }); days.set(d, [...(days.get(d) || []), c]); }
   return [...days].map(([d, cs]) => `<section><h2>${d}</h2><ul class="rows">${cs.map(c => `<li><div><b>${esc(member(c.memberId)?.name || c.name)}</b>, ${esc(c.place)}<small>${clock(c.inAt)} to ${c.outAt ? when(c.outAt) : 'still in the woods'}${c.outBy && c.outBy !== c.memberId ? `, checked out by ${esc(member(c.outBy)?.name || 'someone else')}` : ''}${c.note ? `<br>${esc(c.note)}` : ''}</small></div></li>`).join('')}</ul></section>`).join('');
 }
-const badge = (t, busy) => `<span class="ico${busy ? ' busy' : t === 'feeder' ? ' feeder' : ''}">${iconOf(t)}</span>`;
+const badge = (t, busy) => `<span class="ico${busy ? ' busy' : t && groupOf({ type: t }) !== 'stand' ? ' ' + groupOf({ type: t }) : ''}">${iconOf(t)}</span>`;
 function standsView() {
-  const out = active(), d = drafts(), stands = S.stands.filter(s => !isFeeder(s)), feeders = S.stands.filter(isFeeder);
+  const out = active(), d = drafts();
   const row = s => { const who = out.filter(c => c.standId === s.id).map(c => member(c.memberId)?.name || c.name), v = verdict(s);
     return `<li>${badge(s.type, who.length)}<div class="grow"><b>${esc(s.name)}</b><small>${labelOf(s.type)}${who.length ? `<br><b>${esc(who.join(', '))} ${who.length > 1 ? 'are' : 'is'} there now</b>` : ''}${v.state === 'off' ? '<br><b class="err">Off our land</b>' : v.state === 'unsure' ? '<br>Close to the property line' : ''}</small></div><button class="btn" data-act="stand" data-id="${s.id}">Edit</button></li>`; };
-  return `<div class="sticky"><button class="btn go big" data-act="place">${d.length ? `Finish placing ${tally(d)}` : 'Add stands or feeders'}</button></div>${signalNote()}
-  <section><h2>Our stands</h2>${stands.length ? `<ul class="rows">${stands.map(row).join('')}</ul>` : '<p class="empty">No stands yet. Tap the button above, then tap the map wherever there’s a stand.</p>'}</section>
-  <section><h2>Our feeders</h2>${feeders.length ? `<ul class="rows">${feeders.map(row).join('')}</ul>` : '<p class="empty">No feeders yet. Add them the same way, and pick Feeder.</p>'}</section>`;
+  const section = (g, title, none) => { const list = S.stands.filter(s => groupOf(s) === g); return `<section><h2>${title}</h2>${list.length ? `<ul class="rows">${list.map(row).join('')}</ul>` : `<p class="empty">${none}</p>`}</section>`; };
+  return `<div class="sticky"><button class="btn go big" data-act="place">${d.length ? `Finish placing ${tally(d)}` : 'Add to the map'}</button></div>${signalNote()}
+  ${section('stand', 'Our stands', 'No stands yet. Tap the button above, then tap the map wherever there’s a stand.')}
+  ${section('feeder', 'Our feeders', 'No feeders yet. Add them the same way, and pick Feeder.')}
+  ${section('camera', 'Our trail cameras', 'No cameras yet. Add them the same way, and pick Camera.')}`;
 }
 function campView() {
   const total = S.land.reduce((a, l) => a + (l.acres || 0), 0), saved = JSON.parse(ls.get('offline-' + campId) || 'null');
@@ -188,7 +190,7 @@ function drawMap() {
     for (const p of all) { L.polygon(p.map(flip), { color: '#07222B', weight: 7, fill: false, interactive: false }).addTo(gLand); L.polygon(p.map(flip), { color: '#45D3FF', weight: 3.5, fill: false, interactive: false }).addTo(gLand); }
   }
   const out = active();
-  const pin = (lat, lng, name, busy, fn, icon) => L.marker([lat, lng], { title: name, zIndexOffset: busy ? 500 : 0, icon: standIcon(iconOfPin(icon), name, busy ? 'busy' : icon === 'feeder' ? 'feeder' : '') }).addTo(gPts).on('click', fn);
+  const pin = (lat, lng, name, busy, fn, icon) => L.marker([lat, lng], { title: name, zIndexOffset: busy ? 500 : 0, icon: standIcon(iconOfPin(icon), name, busy ? 'busy' : icon ? groupOf({ type: icon }) : '') }).addTo(gPts).on('click', fn);
   for (const s of S.stands) { if (S.moving === s.id) continue; const c = out.filter(c => c.standId === s.id); pin(s.lat, s.lng, c.length ? `${c.map(c => member(c.memberId)?.name || c.name).join(', ')} at ${s.name}` : s.name, c.length, () => S.mode || standSheet(s.id), s.type || null); }
   for (const c of out) if (c.lat != null && !S.stands.some(s => s.id === c.standId)) pin(c.lat, c.lng, member(c.memberId)?.name || c.name, true, () => S.mode || setTab('board'));
 }
@@ -204,6 +206,8 @@ function drawMapUi() {
   ui.innerHTML = `${v ? `<div id="where" class="${v.state}" role="status"><b>${v.title}</b>${v.text}</div>` : S.watch ? '<div id="where" role="status"><b>Finding where you are</b>This needs open sky and can take a minute.</div>' : `<div id="where"><b>${far ? 'Zoom in to see property lines' : 'Tap a property to see whose it is'}</b>${far ? 'They show once you’re a few miles across.' : 'Or check which side of the line you’re on.'}</div>`}
   <div class="mapbtns"><button class="btn go" data-act="gps">${S.watch ? 'Stop showing me' : 'Am I on our land?'}</button><button class="btn" data-act="base">${kind === 'photo' ? 'Topo map' : 'Aerial photo'}</button>${S.land.length ? '<button class="btn" data-act="fitland">Our land</button>' : ''}</div>`;
 }
+const crowd = () => map.getContainer().classList.toggle('far', map.getZoom() < 15); // Names would overlap this far out.
+map.on('zoomend', crowd); crowd();
 map.on('zoomend', () => { if (S.mode !== 'stand') drawMapUi(); });
 map.on('click', async e => {
   if (S.mode === 'stand') return tapDrop(e.latlng);
@@ -260,7 +264,7 @@ function checkinSheet(keep) {
   const v = placeVerdict();
   openSheet('Check in to hunt', `<form data-form="checkin">
    ${free.length > 1 ? `<label>Who’s going in<select name="who">${free.map(m => `<option value="${m.id}" ${m.id === D.who ? 'selected' : ''}>${esc(m.name)}${m.id === me ? ' (you)' : ''}</option>`).join('')}</select></label>` : ''}
-   <fieldset><legend>Where</legend><div class="pick">${S.stands.filter(s => !isFeeder(s)).map(s => { const c = out.filter(c => c.standId === s.id); return radio(s.id, `<span class="inl">${badge(s.type)}${esc(s.name)}</span>`, c.length ? `${esc(c.map(c => member(c.memberId)?.name || c.name).join(', '))} is there now` : ''); }).join('')}
+   <fieldset><legend>Where</legend><div class="pick">${S.stands.filter(s => groupOf(s) === 'stand').map(s => { const c = out.filter(c => c.standId === s.id); return radio(s.id, `<span class="inl">${badge(s.type)}${esc(s.name)}</span>`, c.length ? `${esc(c.map(c => member(c.memberId)?.name || c.name).join(', '))} is there now` : ''); }).join('')}
    ${radio('gps', 'Where I’m standing now', D.spot?.via === 'gps' ? `Found, good to about ${Math.round(D.spot.acc * 1.09361)} yards` : '')}${radio('map', 'A spot on the map', D.spot?.via === 'map' ? 'Spot picked' : '')}</div></fieldset>
    <div id="placev">${v}</div>
    <label>Out of the woods by<input type="time" name="due" value="${D.due}" required></label>
@@ -287,7 +291,7 @@ function doCheckin(p, v) {
 function checkOut(memberId) { S.checkins.filter(c => c.memberId === memberId && !c.outAt).forEach(c => patch('checkins', c.id, { outAt: Date.now(), outBy: me || null })); toast(navigator.onLine ? 'Checked out' : 'Checked out on this phone. It sends when you have signal and open the app.'); }
 
 /* ---------- stands, people, offline ---------- */
-const typePicker = (cur, act) => `<div class="types" role="group" aria-label="Stand or feeder">${Object.entries(TYPES).map(([k, t]) => `<button type="button" data-act="${act}" data-t="${k}" aria-pressed="${k === cur}" aria-label="${t.label}">${t.icon}<span>${t.short}</span></button>`).join('')}</div>`;
+const typePicker = (cur, act) => `<div class="types" role="group" aria-label="What to place">${Object.entries(TYPES).map(([k, t]) => `<button type="button" data-act="${act}" data-t="${k}" data-g="${groupOf({ type: k })}" aria-pressed="${k === cur}" aria-label="${t.label}">${t.icon}<span>${t.short}</span></button>`).join('')}</div>`;
 function standSheet(id) { const s = S.stands.find(s => s.id === id), v = verdict(s, 'It’s'); S.editType = s.type || null; map.setView([s.lat, s.lng], Math.max(15, map.getZoom()));
   openSheet(s.name, `<form data-form="stand" data-id="${id}"><p class="verdict ${v.state}">${v.title}<br><span style="font-weight:400">${v.text}</span></p>${field('Name', 'name', `value="${esc(s.name)}" maxlength="40" required`)}<div><p style="font-weight:600;margin-bottom:6px">What is it?</p>${typePicker(s.type, 'etype')}</div><button class="btn go big">Save changes</button><button type="button" class="btn" data-act="movestand" data-id="${id}">Move it on the map</button><a class="btn" target="_blank" rel="noopener" href="https://maps.google.com/?q=${s.lat},${s.lng}">Open in Google Maps</a><button type="button" class="btn bad" data-act="dropstand" data-id="${id}">Remove this ${wordFor(s)}</button><button type="button" class="btn" data-act="close">Close</button></form>`); }
 
@@ -308,13 +312,13 @@ function dropPin(ll, acc = 0) {
 function tapDrop(ll) { if (map.getZoom() < 13) { map.setView(ll, 15); return toast('Zoomed in. Now tap the exact spot.'); } dropPin(ll); }
 function drawDrafts() {
   gDraft.clearLayers();
-  P.forEach((s, i) => { const m = L.marker([s.lat, s.lng], { draggable: true, autoPan: true, title: s.name, zIndexOffset: i === sel ? 2000 : 1000, icon: standIcon(iconOf(s.type), s.name, 'draft' + (i === sel ? ' sel' : '') + (isFeeder(s) ? ' feeder' : '')) }).addTo(gDraft);
+  P.forEach((s, i) => { const m = L.marker([s.lat, s.lng], { draggable: true, autoPan: true, title: s.name, zIndexOffset: i === sel ? 2000 : 1000, icon: standIcon(iconOf(s.type), s.name, 'draft' + (i === sel ? ' sel' : '') + ' ' + groupOf(s)) }).addTo(gDraft);
     m.on('click', () => { sel = i; drawDrafts(); drawPlacing(); });
     m.on('dragend', () => { const p = m.getLatLng(); Object.assign(s, { lat: p.lat, lng: p.lng, acc: 0 }); sel = i; keep(); drawDrafts(); drawPlacing(); }); });
 }
 function drawPlacing() {
   const s = P[sel], v = s && verdict(s, 'That’s'), n = P.length;
-  $('#mapui').innerHTML = `<div id="where" class="${v ? v.state : ''}" role="status">${v ? `<b>${v.title}</b>${v.state === 'none' ? 'Tap to add another, or drag one to adjust it.' : v.text}` : '<b>Tap the map to drop a stand or feeder</b>Drop as many as you need, then save.'}</div>
+  $('#mapui').innerHTML = `<div id="where" class="${v ? v.state : ''}" role="status">${v ? `<b>${v.title}</b>${v.state === 'none' ? 'Tap to add another, or drag one to adjust it.' : v.text}` : '<b>Pick a type, then tap the map</b>Drop as many as you need, then save.'}</div>
   <div class="placing">${s ? `<label class="nm"><span>Name</span><input id="dname" maxlength="40" autocomplete="off" value="${esc(s.name)}"></label>` : ''}${typePicker(s ? s.type : kindOf, 'dtype')}
    <div class="pair"><button class="btn" data-act="dgps">Drop at my location</button>${s && !S.moving ? '<button class="btn bad" data-act="ddel">Remove</button>' : ''}</div>
    <div class="saverow"><button class="btn" data-act="dcancel">Cancel</button><button class="btn go big" data-act="dsave" ${n ? '' : 'disabled'}>${S.moving ? `Save this ${wordFor(s)}` : n ? `Save ${tally(P)}` : 'Save'}</button></div></div>`;
