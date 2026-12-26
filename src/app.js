@@ -3,12 +3,13 @@ import { landCheck, bounds, geomPoints, polys, pad, tilesIn, sunset } from './ge
 import { YEAR, COUNTIES, parcelTile, baseTile, sharpTile, parcelsAt, parcelsByOwner, parcelById } from './parcels.js';
 import { makeStore } from './store.js';
 import { forecast, ahead, sun, moon, moonTimes, nextPhase, moonIcon, windArrow, compass, spoken, cone, streaks } from './weather.js';
+import { KINDS, loadPublic, publicAt, publicLayer } from './public.js';
 import * as alerts from './alerts.js';
 import { TYPES, iconOf, labelOf, autoName, groupOf, wordFor, tally } from './stands.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const VERSION = '1.9.0', MIN = 6e4, HR = 60 * MIN;
+const VERSION = '1.10.0', MIN = 6e4, HR = 60 * MIN;
 // Practice camps (no database) and shared camps are remembered separately.
 const PRE = window.STAND_CHECK_CONFIG?.projectId ? 'sc-' : 'cb-';
 const ls = { get: k => { try { return localStorage.getItem(PRE + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(PRE + k) : localStorage.setItem(PRE + k, v); } catch {} } };
@@ -309,7 +310,7 @@ function setTab(t) { S.tab = t; if (t === 'weather') loadWx(); draw(); drawMapUi
 
 /* ---------- map ---------- */
 const map = L.map('map', { zoomControl: false, center: [32.75, -89.7], zoom: 7, minZoom: 6, maxZoom: 19, attributionControl: true });
-map.attributionControl.setPrefix('').addAttribution(`Lines: MDEQ, MARIS, county tax offices (${YEAR})`);
+map.attributionControl.setPrefix('').addAttribution(`Lines: MDEQ, MARIS, counties ${YEAR}`);
 const Tiles = L.TileLayer.extend({ getTileUrl(c) { return this.options.make(this._getZoomForUrl(), c.x, c.y); } });
 const base = (kind, native, attribution) => new Tiles('', { make: (z, x, y) => baseTile(kind, z, x, y), maxNativeZoom: native, maxZoom: 19, crossOrigin: 'anonymous', attribution });
 const MAPS = { photo: 'Aerial', street: 'Street', topo: 'Topo' };
@@ -321,6 +322,12 @@ let lineFail = 0; lines.on('tileerror', () => { if (navigator.onLine && Date.now
 const gDraft = L.layerGroup().addTo(map), gLand = L.layerGroup().addTo(map), gPts = L.layerGroup().addTo(map), gSel = L.layerGroup().addTo(map), gMe = L.layerGroup().addTo(map);
 const inkLines = () => { const pale = kind !== 'photo'; lines.getContainer()?.classList.toggle('dark', pale); map.getContainer().classList.toggle('pale', pale); }; inkLines(); // Yellow lines vanish on a pale map.
 const gWind = L.layerGroup().addTo(map); let blow;
+// Red outlines for WMAs, Corps land, forests, refuges and parks. On unless someone turns them off.
+const pub = publicLayer(map); let pubOn = ls.get('public') !== '0';
+const showPub = () => pub.show().then(() => { if (!pubOn) pub.hide(); }, () => { if (navigator.onLine) toast('The public land outlines didn’t load. Close and reopen the app to try again.'); });
+map.attributionControl.addAttribution('Public land: USGS, MDWFP');
+if (pubOn) showPub(); else loadPublic().catch(() => {});
+const pubNote = (lat, lng) => publicAt(lat, lng).map(a => `<div class="pub"><b>${esc(a.name)}</b><span>${KINDS[a.kind][0]}, about ${a.acres.toLocaleString()} acres</span><span>${KINDS[a.kind][1]}</span></div>`).join('');
 const flip = r => r.map(([x, y]) => [y, x]);
 const iconOfPin = t => t === undefined ? '' : iconOf(t); // Check-ins away from a stand have no type.
 const standIcon = (icon, name, cls) => L.divIcon({ className: '', iconSize: null, html: `<div class="stand ${cls}">${icon ? `<span class="ico">${icon}</span>` : '<i></i>'}<span class="tagname">${esc(name)}</span></div>` });
@@ -345,10 +352,10 @@ function drawMapUi() {
   const ui = $('#mapui'), far = map.getZoom() < 13; $('#cross').hidden = S.mode !== 'checkin';
   if (S.mode === 'stand') return drawPlacing();
   if (S.mode) { ui.innerHTML = `<div id="where"><b>Where will you be?</b>Move the map until the spot is in the circle.</div><div class="mapbtns"><button class="btn go" data-act="usespot">Use this spot</button><button class="btn" data-act="gps">Go to where I am</button><button class="btn" data-act="cancelspot">Cancel</button></div>`; return; }
-  const v = S.fix && verdict(S.fix), hrs = S.wind != null ? ahead(wxNow()) : [], c = map.getCenter();
-  ui.innerHTML = `<div class="top">${v ? `<div id="where" class="${v.state}" role="status"><b>${v.title}</b>${v.text}</div>` : S.watch ? '<div id="where" role="status"><b>Finding where you are</b>This needs open sky and can take a minute.</div>' : S.wind != null ? '' : `<div id="where"><b>${far ? 'Zoom in to see property lines' : 'Tap a property to see whose it is'}</b>${far ? 'They show once you’re a few miles across.' : 'Or check which side of the line you’re on.'}</div>`}
+  const v = S.fix && verdict(S.fix), on = v && !v.on && publicAt(S.fix.lat, S.fix.lng)[0], hrs = S.wind != null ? ahead(wxNow()) : [], c = map.getCenter();
+  ui.innerHTML = `<div class="top">${v ? `<div id="where" class="${v.state}" role="status"><b>${v.title}</b>${v.text}${on ? ` The map shows you in ${esc(on.name)}.` : ''}</div>` : S.watch ? '<div id="where" role="status"><b>Finding where you are</b>This needs open sky and can take a minute.</div>' : S.wind != null ? '' : `<div id="where"><b>${far ? 'Zoom in to see property lines' : 'Tap a property to see whose it is'}</b>${far ? 'They show once you’re a few miles across.' : 'Or check which side of the line you’re on.'}${pubOn ? ' Red outlines are public land.' : ''}</div>`}
    ${S.wind == null ? '' : `<div class="windbox"><div id="windtxt">${windText()}</div>${hrs.length > 1 ? `<input type="range" id="windhr" min="0" max="${Math.min(47, hrs.length - 1)}" value="${S.wind}" aria-label="Hour">` : ''}</div>`}</div>
-  <div class="mapfoot"><div class="mapbtns"><button class="btn go" data-act="gps">${S.watch ? 'Stop showing me' : 'Am I on our land?'}</button><button class="btn" data-act="wind" aria-pressed="${S.wind != null}">Wind</button>${S.land.length ? '<button class="btn" data-act="fitland">Our land</button>' : ''}</div>
+  <div class="mapfoot"><div class="mapbtns"><button class="btn go" data-act="gps">${S.watch ? 'Stop showing me' : 'Am I on our land?'}</button><button class="btn" data-act="wind" aria-pressed="${S.wind != null}">Wind</button><button class="btn pubbtn" data-act="public" aria-pressed="${pubOn}">Public land</button>${S.land.length ? '<button class="btn" data-act="fitland">Our land</button>' : ''}</div>
    <div class="mapbtns"><div class="seg" role="group" aria-label="Map type">${Object.entries(MAPS).map(([k, n]) => `<button data-act="base" data-t="${k}" aria-pressed="${k === kind}">${n}</button>`).join('')}</div><button class="btn" data-act="earth">Google Earth</button></div></div>`;
 }
 const windHour = () => { const h = ahead(wxNow()); return h[Math.min(S.wind ?? 0, h.length - 1)]; };
@@ -395,19 +402,20 @@ map.on('click', async e => {
   if (S.mode || !campId) return;
   gSel.clearLayers(); const dot = L.circleMarker(e.latlng, { radius: 7, color: '#1B2A22', fillColor: '#fff', fillOpacity: 1 }).addTo(gSel);
   if (map.getZoom() < 11) { map.setView(e.latlng, 14); return; }
-  openSheet('Looking up this property', '<p>Asking the state’s parcel map. This can take a few seconds.</p>');
+  const note = pubNote(e.latlng.lat, e.latlng.lng);
+  openSheet('Looking up this property', note + '<p>Asking the state’s parcel map. This can take a few seconds.</p>');
   const mark = sheet.querySelector('h2');
-  try { const ps = await parcelsAt(e.latlng.lng, e.latlng.lat); if (!sheet.open || sheet.querySelector('h2') !== mark) return; S.found = ps; dot.remove(); showParcels(ps); }
+  try { const ps = await parcelsAt(e.latlng.lng, e.latlng.lat); if (!sheet.open || sheet.querySelector('h2') !== mark) return; S.found = ps; dot.remove(); showParcels(ps, note); }
   catch (err) { if (sheet.querySelector('h2') !== mark) return; const l = S.land.filter(l => landCheck([e.latlng.lng, e.latlng.lat], [l.geom]).on);
-    if (l.length) { S.found = l.map(x => ({ ...x, geometry: x.geom })); showParcels(S.found); }
-    else openSheet('Couldn’t look that up', `<div class="stack"><p>${navigator.onLine ? 'The state’s parcel server didn’t answer. Try again in a minute.' : 'Owner names need signal. The lines you saved still work.'}</p><button class="btn main" data-act="close">Close</button></div>`); }
+    if (l.length) { S.found = l.map(x => ({ ...x, geometry: x.geom })); showParcels(S.found, note); }
+    else openSheet(note ? 'Public land here' : 'Couldn’t look that up', `<div class="stack">${note}<p>${navigator.onLine ? 'The state’s parcel server didn’t answer. Try again in a minute.' : 'Owner names need signal. The lines you saved still work.'}</p><button class="btn main" data-act="close">Close</button></div>`); }
 });
 sheet.addEventListener('close', () => gSel.clearLayers());
-function showParcels(ps) {
+function showParcels(ps, note = '') {
   gSel.clearLayers();
-  if (!ps.length) return openSheet('No property record here', '<div class="stack"><p>The state map has no parcel at that spot. It may be a road, water, or a gap in the county’s records.</p><button class="btn main" data-act="close">Close</button></div>');
+  if (!ps.length) return openSheet(note ? 'Public land here' : 'No property record here', '<div class="stack">' + note + '<p>The state map has no parcel at that spot. It may be a road, water, or a gap in the county’s records.</p><button class="btn main" data-act="close">Close</button></div>');
   ps.forEach(p => polys(p.geometry).forEach(r => L.polygon(r.map(flip), { color: '#fff', weight: 4, fillColor: '#fff', fillOpacity: .2, interactive: false }).addTo(gSel)));
-  openSheet(ps.length > 1 ? 'Properties here' : ps[0].owner, `<div class="stack">${ps.map((p, i) => { const own = S.land.some(l => l.id === p.id);
+  openSheet(ps.length > 1 ? 'Properties here' : ps[0].owner, `<div class="stack">${note}${ps.map((p, i) => { const own = S.land.some(l => l.id === p.id);
     return `<div class="stack">${ps.length > 1 ? `<h3>${esc(p.owner)}</h3>` : ''}<p>${acres(p.acres)}, ${esc(p.county)}<br><span class="soft">${p.str ? `Section, township, range: ${esc(p.str)}<br>` : ''}Parcel ${esc(p.parcel || 'number not listed')}, ${YEAR} tax records</span></p>
     ${own ? `<p class="verdict on">This is marked as our land.</p><button class="btn bad" data-act="dropland" data-id="${p.id}">Remove from our land</button>` : `<button class="btn go big" data-act="addland" data-i="${i}">Add to our land</button><p class="soft">Add it only if you have permission to hunt here.</p>`}</div>`; }).join('')}<button class="btn" data-act="close">Close</button></div>`);
 }
@@ -552,6 +560,7 @@ const acts = {
   iam: d => { setMe(d.id); refreshAlerts(); closeSheet(); draw(); },
   gps: async () => { if (!S.mode) return toggleGps(); try { const p = await locate(); map.setView([p.lat, p.lng], 17); } catch (e) { toast(e.message); } },
   base: d => { if (d.t === kind) return; map.removeLayer(bases[kind]); kind = d.t; ls.set('base', kind); bases[kind].addTo(map); inkLines(); drawMapUi(); if (kind === 'street' && !navigator.onLine) toast('The street map needs signal. Aerial and Topo work where you’ve saved them.'); },
+  public: () => { pubOn = !pubOn; ls.set('public', pubOn ? 1 : 0); if (pubOn) showPub(); else pub.hide(); drawMapUi(); },
   wind: () => { S.wind = S.wind == null ? 0 : null; if (S.wind != null) loadWx(); drawMapUi(); drawWind(); },
   windmap: () => { S.wind = 0; toMap(() => { if (S.stands.length || S.land.length) fit(campBounds()); drawMapUi(); drawWind(); }); }, wxload: () => loadWx(true),
   earth: () => { const c = map.getCenter(); window.open(earthUrl(c.lat, c.lng, Math.min(4e5, 156543 * Math.cos(c.lat * Math.PI / 180) / 2 ** map.getZoom() * map.getSize().y * 1.6)), '_blank', 'noopener'); }, kml: saveKml,
