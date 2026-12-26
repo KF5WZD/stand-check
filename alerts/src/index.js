@@ -14,7 +14,7 @@ export default {
     if (origin !== env.SITE) return say(403, { error: 'Not allowed' });
     try {
       if (req.method === 'GET' && path === '/key') return say(200, { key: await env.HUB.getByName('hub').publicKey() });
-      const m = path.match(/^\/camp\/([A-Z0-9]+)\/(on|off|test|changed)$/);
+      const m = path.match(/^\/camp\/([A-Z0-9]+)\/(on|off|test|changed|suggest)$/);
       if (req.method !== 'POST' || !m || !CODE.test(m[1])) return say(404, { error: 'Not found' });
       const text = await req.text(); if (text.length > 4000) return say(413, { error: 'Too big' });
       let body; try { body = JSON.parse(text); } catch { return say(400, { error: 'Bad request' }); }
@@ -42,6 +42,28 @@ export class Hub extends DurableObject {
     if (j.refreshToken !== saved) await this.ctx.storage.put('refresh', j.refreshToken);
     this.tok = { id: j.idToken, until: Date.now() + 50 * MIN }; return this.tok.id;
   }
+
+  // Suggestion box. Saved here first and removed only once the email service accepts it.
+  async suggest(item) {
+    const box = await this.ctx.storage.get('box') || [], day = new Date().toISOString().slice(0, 10), n = await this.ctx.storage.get('boxday') || { day, n: 0 };
+    if (n.day !== day) { n.day = day; n.n = 0; } if (box.length >= 200 || n.n >= 80) return false; n.n++;
+    box.push({ ...item, id: crypto.randomUUID() }); await this.ctx.storage.put('box', box); await this.ctx.storage.put('boxday', n);
+    await this.mail().catch(e => console.error(e)); return true;
+  }
+  async mail() {
+    let left = await this.ctx.storage.get('box') || []; if (!left.length) return; await this.ctx.storage.setAlarm(Date.now() + 15 * MIN); // Try again if anything below fails.
+    if (!this.env.RESEND_KEY || !this.env.SUGGEST_TO) { console.warn('Suggestions are waiting: RESEND_KEY and SUGGEST_TO are not set'); return; }
+    for (const x of [...left]) {
+      const when = new Date(x.at).toLocaleString('en-US', { timeZone: this.env.TIMEZONE, dateStyle: 'medium', timeStyle: 'short' });
+      const r = await fetch('https://api.resend.com/emails', { method: 'POST', signal: AbortSignal.timeout(15000), headers: { Authorization: 'Bearer ' + this.env.RESEND_KEY.trim(), 'content-type': 'application/json', 'Idempotency-Key': x.id, 'User-Agent': 'stand-check-alerts' },
+        body: JSON.stringify({ from: 'Stand Check <onboarding@resend.dev>', to: [this.env.SUGGEST_TO.trim()], ...(x.reply ? { reply_to: x.reply } : {}), subject: `Stand Check suggestion from ${x.name}`,
+          text: `${x.text}\n\n----\nFrom: ${x.name}\nCamp: ${x.camp}\nSent: ${when}\nPhone: ${x.device}\nApp version: ${x.version}\n${x.reply ? `Reply to: ${x.reply}` : 'No reply address given'}` }) });
+      if (!r.ok) { console.error('Email service answered', r.status, (await r.text()).slice(0, 300)); return; } await r.body?.cancel();
+      left = (await this.ctx.storage.get('box') || []).filter(y => y.id !== x.id); await this.ctx.storage.put('box', left);
+    }
+    if (!left.length) await this.ctx.storage.deleteAlarm();
+  }
+  async alarm() { await this.mail(); }
 }
 
 const plain = f => Object.fromEntries(Object.entries(f || {}).map(([k, v]) => [k, 'integerValue' in v ? +v.integerValue : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue : 'nullValue' in v ? null : v.stringValue ?? null]));
@@ -97,6 +119,18 @@ export class Camp extends DurableObject {
         ? { title: 'You’re checked in', body: `${this.campName}: ${c.place}, out by ${this.clock(c.dueAt)}.`, tag: id } : { title: `${c.name} checked in`, body: `${this.campName}: ${c.place}, out by ${this.clock(c.dueAt)}.${c.note ? ' ' + c.note : ''}`, tag: id });
     }
     return [200, { ok: true }];
+  }
+
+  async suggest(camp, b) {
+    const one = (v, n) => String(v ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, n), text = String(b?.text ?? '').replace(/\r/g, '').trim().slice(0, 1500), reply = one(b?.reply, 120);
+    if (text.length < 3) return [400, { error: 'Type your suggestion first.' }];
+    if (reply && !/^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(reply)) return [400, { error: 'That email address doesn’t look right. Fix it or leave it blank.' }];
+    const info = await this.read(camp); if (!info) return [404, { error: 'No such camp' }];
+    const who = /^[A-Z0-9]{8,24}$/.test(b?.member || '') ? await this.read(`${camp}/members/${b.member}`) : null;
+    const day = new Date().toISOString().slice(0, 10), n = await this.ctx.storage.get('ideas') || { day, n: 0 }; if (n.day !== day) { n.day = day; n.n = 0; }
+    if (n.n >= 15) return [429, { error: 'This camp has sent a lot of suggestions today. Try again tomorrow.' }]; n.n++; await this.ctx.storage.put('ideas', n);
+    const ok = await this.hub().suggest({ text, reply, name: one(who?.name, 40) || 'Someone', camp: one(info.name, 60) || 'Camp', device: one(b.device, 40) || 'Unknown', version: one(b.version, 12) || '?', at: Date.now() });
+    return ok ? [200, { ok: true }] : [429, { error: 'The suggestion box is full right now. Try again tomorrow.' }];
   }
 
   // Runs when someone's grace time is up.

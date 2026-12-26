@@ -13,8 +13,8 @@ export function blocked() {
 }
 async function call(path, body) {
   let r; try { r = await fetch(URL0 + path, { method: body ? 'POST' : 'GET', headers: body ? { 'content-type': 'application/json' } : {}, body: body && JSON.stringify(body), signal: AbortSignal.timeout(25000) }); }
-  catch { throw new Error('Couldn’t reach the alert service. Try again when you have signal.'); }
-  const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || 'The alert service had a problem. Try again.'), { status: r.status }); return j;
+  catch { throw new Error('Couldn’t connect. Try again when you have signal.'); }
+  const j = await r.json().catch(() => ({})); if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong. Try again.'), { status: r.status }); return j;
 }
 const bytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
 const same = (a, b) => a && a.byteLength === b.length && new Uint8Array(a).every((x, i) => x === b[i]);
@@ -32,4 +32,5 @@ export async function signUp(camp, member, prefs) {
 }
 export async function turnOff(camp) { const s = await current(); if (s) await call(`/camp/${camp}/off`, { endpoint: s.endpoint }); }
 export async function test(camp) { const s = await current(); if (!s) throw new Error('Alerts aren’t on for this phone. Turn them off and on again.'); await call(`/camp/${camp}/test`, { endpoint: s.endpoint }); }
+export const suggest = (camp, body) => call(`/camp/${camp}/suggest`, body);
 export const report = (camp, id) => call(`/camp/${camp}/changed`, { checkin: id });

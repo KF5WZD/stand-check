@@ -51,6 +51,10 @@ GitHub Pages publishes this repo at https://kf5wzd.github.io/stand-check/ from t
 
 The `alerts` folder is a small Cloudflare Worker that sends the notices. To set it up: in Cloudflare, open **Workers & Pages**, create an application by importing this repo, set the root directory (or path) to `alerts`, keep the name `stand-check-alerts`, and deploy. Then put its `workers.dev` address in `STAND_CHECK_ALERTS` in `config.js`. It makes its own signing keys on first run, and any later change to `alerts` on `main` deploys by itself. To change the late time, edit `LATE_MINUTES` in `alerts/wrangler.jsonc` and the wording in `src/alerts.js`.
 
+## Suggestion box
+
+Suggestions go to the same Worker, which emails them through [Resend](https://resend.com). It needs two **secrets**, set in Cloudflare on the `stand-check-alerts` Worker and never kept in this repo: `RESEND_KEY` (a Resend API key with sending access) and `SUGGEST_TO` (the address your Resend account uses). Until both are set, suggestions wait safely in the Worker and go out later.
+
 ## Change the code
 
-`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v14` in `sw.js`.
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v15` in `sw.js`.

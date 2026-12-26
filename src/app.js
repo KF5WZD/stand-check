@@ -8,7 +8,7 @@ import { TYPES, iconOf, labelOf, autoName, groupOf, wordFor, tally } from './sta
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const MIN = 6e4, HR = 60 * MIN;
+const VERSION = '1.7.0', MIN = 6e4, HR = 60 * MIN;
 // Practice camps (no database) and shared camps are remembered separately.
 const PRE = window.STAND_CHECK_CONFIG?.projectId ? 'sc-' : 'cb-';
 const ls = { get: k => { try { return localStorage.getItem(PRE + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(PRE + k) : localStorage.setItem(PRE + k, v); } catch {} } };
@@ -175,6 +175,12 @@ async function reportChanges() {
 }
 addEventListener('online', () => setTimeout(reportChanges, 3000));
 
+const phoneKind = () => { const u = navigator.userAgent; return alerts.isIos ? 'iPhone or iPad' + ((u.match(/OS (\d+[_\d]*)/) || [])[1] ? ', iOS ' + u.match(/OS (\d+[_\d]*)/)[1].replace(/_/g, '.') : '') : /Android/.test(u) ? 'Android ' + ((u.match(/Android (\d+)/) || [])[1] || '') : 'Computer'; };
+function ideaSheet() { // What's typed is kept until it's sent.
+  openSheet('Make a suggestion', `<form data-form="idea"><label>Your idea or problem<textarea name="text" rows="6" maxlength="1500" required>${esc(ls.get('idea'))}</textarea></label>${field('Your email, if you’d like a reply (optional)', 'reply', `type="email" maxlength="120" autocomplete="email" value="${esc(ls.get('ideamail'))}"`)}<p class="soft">This emails Chris your message, your name, your camp’s name and what kind of phone you have. It doesn’t send your location or camp code.</p><p class="err"></p><button class="btn go big">Send it</button><button type="button" class="btn" data-act="close">Cancel</button></form>`);
+}
+document.addEventListener('input', e => { if (e.target.closest?.('[data-form=idea]')) ls.set(e.target.name === 'text' ? 'idea' : 'ideamail', e.target.value); });
+
 /* ---------- weather ---------- */
 let wx, wxState = '', wxCamp;
 const wxNow = () => { if (wxCamp !== campId) { wxCamp = campId; wx = null; try { wx = JSON.parse(ls.get('wx-' + campId)); } catch {} } return wx; };
@@ -237,6 +243,7 @@ function campView() {
   <section><h2>Map without signal</h2><p style="margin-bottom:10px">${saved ? `Saved on this phone ${new Date(saved.at).toLocaleDateString()}.` : 'Do this on Wi-Fi before you leave the house. Each phone saves its own copy.'}</p><button class="btn ${saved ? '' : 'main'}" data-act="save" ${S.land.length || S.stands.length ? '' : 'disabled'}>${saved ? 'Save it again' : 'Save our land to this phone'}</button>${S.land.length || S.stands.length ? '' : '<p class="soft">Add your land first.</p>'}</section>
   <section><h2>Google Earth</h2><p style="margin-bottom:10px">Save your land, stands, feeders and cameras as a file you can open in Google Earth. Anyone you send it to can see where they all are.</p><button class="btn" data-act="kml" ${S.land.length || S.stands.length ? '' : 'disabled'}>Save a Google Earth file</button></section>
   <section><h2>People</h2><ul class="rows">${S.members.map(m => row(esc(m.name) + (m.id === me ? ' (you)' : ''), esc(m.phone), `<button class="btn" data-act="person" data-id="${m.id}">Edit</button>`)).join('')}</ul><button class="btn" data-act="person">Add someone without a phone</button></section>
+  ${alertsOn ? `<section><h2>Suggestion box</h2><p style="margin-bottom:10px">Have an idea, or did something not work? Tell Chris, who runs Stand Check.</p><button class="btn main" data-act="idea">Make a suggestion</button></section>` : ''}
   <section><h2>About the property lines</h2><p>Lines come from Mississippi’s ${YEAR} statewide parcel map, built from county tax maps. They can be out of date or off by many yards, and they are not a survey. Go by the posted lines, and ask the landowner when it’s close.</p><p style="margin-top:8px">This app stores a location only when someone checks in or adds a stand. It never follows you.</p></section>
   <button class="btn bad" data-act="leave">Remove this camp from this phone</button>`;
 }
@@ -489,6 +496,7 @@ const acts = {
   wind: () => { S.wind = S.wind == null ? 0 : null; if (S.wind != null) loadWx(); drawMapUi(); drawWind(); },
   windmap: () => { S.wind = 0; toMap(() => { if (S.stands.length || S.land.length) fit(campBounds()); drawMapUi(); drawWind(); }); }, wxload: () => loadWx(true),
   earth: () => { const c = map.getCenter(); window.open(earthUrl(c.lat, c.lng, Math.min(4e5, 156543 * Math.cos(c.lat * Math.PI / 180) / 2 ** map.getZoom() * map.getSize().y * 1.6)), '_blank', 'noopener'); }, kml: saveKml,
+  idea: ideaSheet,
   alerton: () => { if (!member(me)) return whoSheet(); const p = { in: true, out: true, late: true }, id = campId; alertWork('Turning on', async () => { await alerts.turnOn(id, me, p); keepPrefs(p); }, 'Alerts are on. Send a test to be sure.'); },
   alertoff: () => { const id = campId; alertWork('Turning off', async () => { await alerts.turnOff(id); keepPrefs(null); ls.set('alertmark-' + id, null); }, 'Alerts are off for this camp'); },
   alerttest: () => { const id = campId; alertWork('Sending', () => alerts.test(id), 'Test sent. It should show up in a few seconds.'); },
@@ -517,6 +525,8 @@ const acts = {
 const checkOutQuiet = id => S.checkins.filter(c => c.memberId === id && !c.outAt).forEach(c => patch('checkins', c.id, { outAt: Date.now(), outBy: me || null }));
 document.addEventListener('click', e => { const t = e.target.closest('[data-tab]'); if (t) { if (S.mode === 'stand') { if (t.dataset.tab !== 'map') leavePlacing(t.dataset.tab); return; } S.mode = null; return setTab(t.dataset.tab); } const b = e.target.closest('[data-act]'); if (b && !b.disabled) acts[b.dataset.act]?.(b.dataset, b); });
 const forms = {
+  async idea(f) { if (!navigator.onLine) throw new Error('No signal right now. Your message is saved here, so come back and send it later.');
+    await alerts.suggest(campId, { text: f.text.value, reply: f.reply.value.trim(), member: me, device: phoneKind(), version: VERSION }); ls.set('idea', null); closeSheet(); toast('Sent to Chris. Thank you!'); },
   async create(f) { const id = rand(12); await store.createCamp(id, { name: f.name.value.trim(), createdAt: Date.now() }); openCamp(id); },
   async join(f) { const id = f.code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (id.length !== 12 || !(await store.campExists(id))) throw new Error('No camp has that code. Check it against the invite.'); openCamp(id); },
   newme(f) { const id = rand(12); put('members', id, { name: f.name.value.trim(), phone: f.phone.value.trim() }); setMe(id); closeSheet(); draw(); },
@@ -533,7 +543,7 @@ const forms = {
 };
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, b = f.querySelector('button:not([type=button])'), err = f.querySelector('.err'), t = b.textContent; if (err) err.textContent = ''; b.disabled = true;
-  if (['find', 'join', 'create'].includes(f.dataset.form)) b.textContent = f.dataset.form === 'find' ? 'Searching' : 'One moment';
+  if (['find', 'join', 'create', 'idea'].includes(f.dataset.form)) b.textContent = { find: 'Searching', idea: 'Sending' }[f.dataset.form] || 'One moment';
   try { await forms[f.dataset.form](f); } catch (x) { console.error(x);
     const m = x.name === 'TimeoutError' ? 'The state’s server took too long. Try again.' : ['unavailable', 'auth/network-request-failed'].includes(x.code) || x.name === 'TypeError' ? 'This step needs signal. Try again when you’re connected.' : x.code === 'permission-denied' ? 'The database refused that. Check that the security rules were published.' : /^auth\//.test(x.code) ? 'Couldn’t sign in to the database. Check that Anonymous sign-in is turned on.' : x.message || 'That didn’t work. Try again.'; if (err) err.textContent = m; else toast(m); }
   b.disabled = false; b.textContent = t;
