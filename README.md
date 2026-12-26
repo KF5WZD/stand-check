@@ -1,6 +1,6 @@
 # Stand Check
 
-A check-in and check-out board for hunting camp, with Mississippi property lines.
+A check-in and check-out board for hunting camp, with Mississippi and Alabama property lines.
 
 It runs in the phone's browser and installs to the home screen on iPhone and Android. There is no app store step.
 
@@ -47,7 +47,11 @@ GitHub Pages publishes this repo at https://kf5wzd.github.io/stand-check/ from t
 - Sun and moon: SunCalc, worked out on the phone.
 - Google Earth can't be built into other apps. The app opens it at your spot, and can save your camp as a KML file for it.
 
-### Public land (red outlines)
+### Alabama
+
+Alabama has no statewide parcel map, so the app reads each county’s own public map. 40 of 67 counties work: 30 with owner names, and 10 with lines only (Autauga, Barbour, Cleburne, Coosa, Dallas, Monroe, Russell, Shelby, Sumter, Wilcox). The addresses are in `src/al-counties.js`. Counties move them now and then, so if one goes blank, look up its new address first. Close-up photos are USGS NAIP Plus.
+
+### Public land (red outlines, Mississippi only)
 
 `public-land.json` holds the outlines, so they work without signal. It was put together in December 2026 from:
 
@@ -67,4 +71,4 @@ Suggestions go to the same Worker, which emails them through [Resend](https://re
 
 ## Change the code
 
-`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v18` in `sw.js`.
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v19` in `sw.js`.

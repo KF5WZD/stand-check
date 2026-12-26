@@ -1,11 +1,13 @@
 // Keeps the app and map working without signal.
-const SHELL = 'shell-v18', RECENT = 'tiles-recent', MAX_RECENT = 800;
+const SHELL = 'shell-v19', RECENT = 'tiles-recent', MAX_RECENT = 800;
 const FILES = ['./', 'index.html', 'app.js', 'app.css', 'config.js', 'public-land.json', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/badge-96.png',
   'fonts/barlow-400.woff2', 'fonts/barlow-600.woff2', 'fonts/barlow-sc-700.woff2'];
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'no-cache' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys()
   .then(ks => Promise.all(ks.filter(k => k.startsWith('shell-') && k !== SHELL).map(k => caches.delete(k)))).then(() => self.clients.claim())));
-const isTile = u => (u.hostname === 'gis.mississippi.edu' && u.pathname.endsWith('/export')) || u.hostname === 'basemap.nationalmap.gov';
+// Map squares: photos and lines as images, and Alabama outlines that the app draws itself. Never a tap or an owner search.
+const isVec = u => u.pathname.endsWith('/query') && u.searchParams.has('maxAllowableOffset');
+const isTile = u => u.origin !== location.origin && (/\/export(Image)?$/.test(u.pathname) || u.hostname === 'basemap.nationalmap.gov' || isVec(u));
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const u = new URL(e.request.url);
@@ -16,7 +18,8 @@ async function tile(e) {
   const hit = await caches.match(e.request.url);
   if (hit) return hit;
   const r = await fetch(e.request);
-  if (r.ok && r.type !== 'opaque' && (r.headers.get('content-type') || '').startsWith('image/')) {
+  const good = r.ok && r.type !== 'opaque' && ((r.headers.get('content-type') || '').startsWith('image/') || (isVec(new URL(e.request.url)) && !(await r.clone().text()).startsWith('{"error"')));
+  if (good) {
     const copy = r.clone();
     e.waitUntil(caches.open(RECENT).then(async c => {
       await c.put(e.request.url, copy);

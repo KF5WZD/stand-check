@@ -1,6 +1,7 @@
 import L from 'leaflet';
 import { landCheck, bounds, geomPoints, polys, pad, tilesIn, sunset } from './geo.js';
-import { YEAR, COUNTIES, parcelTile, baseTile, sharpTile, parcelsAt, parcelsByOwner, parcelById } from './parcels.js';
+import { YEAR, COUNTIES, ALABAMA, lineParts, baseTile, sharpTile, parcelsAt, parcelsByOwner, parcelById, noLines, inAlabama, vecBlock } from './parcels.js';
+import { drawRings, vecRings } from './alabama.js';
 import { makeStore } from './store.js';
 import { forecast, ahead, sun, moon, moonTimes, nextPhase, moonIcon, windArrow, compass, spoken, cone, streaks } from './weather.js';
 import { KINDS, loadPublic, publicAt, publicLayer } from './public.js';
@@ -9,7 +10,7 @@ import { TYPES, iconOf, labelOf, autoName, groupOf, wordFor, tally } from './sta
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const VERSION = '1.10.0', MIN = 6e4, HR = 60 * MIN;
+const VERSION = '1.11.0', MIN = 6e4, HR = 60 * MIN;
 // Practice camps (no database) and shared camps are remembered separately.
 const PRE = window.STAND_CHECK_CONFIG?.projectId ? 'sc-' : 'cb-';
 const ls = { get: k => { try { return localStorage.getItem(PRE + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(PRE + k) : localStorage.setItem(PRE + k, v); } catch {} } };
@@ -303,21 +304,29 @@ function campView() {
   <section><h2>Google Earth</h2><p style="margin-bottom:10px">Save your land, stands, feeders and cameras as a file you can open in Google Earth. Anyone you send it to can see where they all are.</p><button class="btn" data-act="kml" ${S.land.length || S.stands.length ? '' : 'disabled'}>Save a Google Earth file</button></section>
   <section><h2>People</h2><ul class="rows">${S.members.map(m => row(esc(m.name) + (m.id === me ? ' (you)' : ''), esc(m.phone), `<button class="btn" data-act="person" data-id="${m.id}">Edit</button>`)).join('')}</ul><button class="btn" data-act="person">Add someone without a phone</button></section>
   ${alertsOn ? `<section><h2>Suggestion box</h2><p style="margin-bottom:10px">Have an idea, or did something not work? Tell Chris, who runs Stand Check.</p><button class="btn main" data-act="idea">Make a suggestion</button></section>` : ''}
-  <section><h2>About the property lines</h2><p>Lines come from Mississippi’s ${YEAR} statewide parcel map, built from county tax maps. They can be out of date or off by many yards, and they are not a survey. Go by the posted lines, and ask the landowner when it’s close.</p><p style="margin-top:8px">This app stores a location only when someone checks in or adds a stand. It never follows you.</p></section>
+  <section><h2>About the property lines</h2><p>Mississippi lines come from the ${YEAR} statewide parcel map, built from county tax maps. Alabama lines come from each county’s own map, and ${ALABAMA.filter(c => c.url).length} of its ${ALABAMA.length} counties are covered so far. They can be out of date or off by many yards, and they are not a survey. Go by the posted lines, and ask the landowner when it’s close.</p><p style="margin-top:8px">This app stores a location only when someone checks in or adds a stand. It never follows you.</p></section>
   <button class="btn bad" data-act="leave">Remove this camp from this phone</button>`;
 }
 function setTab(t) { S.tab = t; if (t === 'weather') loadWx(); draw(); drawMapUi(); if (S.wind != null) setTimeout(drawWind, 60); if (t === 'map') setTimeout(() => map.invalidateSize(), 0); }
 
 /* ---------- map ---------- */
 const map = L.map('map', { zoomControl: false, center: [32.75, -89.7], zoom: 7, minZoom: 6, maxZoom: 19, attributionControl: true });
-map.attributionControl.setPrefix('').addAttribution(`Lines: MDEQ, MARIS, counties ${YEAR}`);
+map.attributionControl.setPrefix('').addAttribution(`Lines: MDEQ, MARIS, counties ${YEAR}, Alabama county offices`);
 const Tiles = L.TileLayer.extend({ getTileUrl(c) { return this.options.make(this._getZoomForUrl(), c.x, c.y); } });
 const base = (kind, native, attribution) => new Tiles('', { make: (z, x, y) => baseTile(kind, z, x, y), maxNativeZoom: native, maxZoom: 19, crossOrigin: 'anonymous', attribution });
 const MAPS = { photo: 'Aerial', street: 'Street', topo: 'Topo' };
 const bases = { street: base('street', 19, '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>'), topo: base('topo', 16, 'Map: USGS'),
   photo: L.layerGroup([base('photo', 16, 'Photos: USGS, USDA 2025'), new Tiles('', { make: sharpTile, minZoom: 17, maxNativeZoom: 18, maxZoom: 19, crossOrigin: 'anonymous', zIndex: 2, updateWhenIdle: true, keepBuffer: 1 })]) };
 let kind = MAPS[ls.get('base')] ? ls.get('base') : 'photo'; bases[kind].addTo(map);
-const lines = new Tiles('', { make: parcelTile, minZoom: 13, maxNativeZoom: 17, maxZoom: 19, crossOrigin: 'anonymous', zIndex: 5, updateWhenIdle: true, keepBuffer: 1 }).addTo(map);
+// One square can need several maps at once, such as two Alabama counties, so each square is a stack.
+const Lines = L.GridLayer.extend({ createTile({ x, y, z }, done) {
+  const el = L.DomUtil.create('div', 'linetile'), px = 256 * Math.min(2, devicePixelRatio || 1);
+  const jobs = lineParts(z, x, y).map(p => p.img ? new Promise((ok, no) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.alt = ''; i.onload = ok; i.onerror = () => { i.remove(); no(new Error('line image')); }; i.src = p.img; el.append(i); })
+    : Promise.all(p.vec.map(vecRings)).then(b => { const c = document.createElement('canvas'), g = c.getContext('2d'); c.width = c.height = px; g.strokeStyle = '#FFD640'; g.lineWidth = 1.6 * px / 256; g.lineJoin = 'round'; drawRings(g, px, z, x, y, b.flat()); el.append(c); }));
+  Promise.allSettled(jobs).then(r => done(r.find(j => j.reason)?.reason || null, el));
+  return el;
+} });
+const lines = new Lines({ minZoom: 13, maxNativeZoom: 17, maxZoom: 19, zIndex: 5, updateWhenIdle: true, keepBuffer: 1 }).addTo(map);
 let lineFail = 0; lines.on('tileerror', () => { if (navigator.onLine && Date.now() - lineFail > 3e4) { lineFail = Date.now(); toast('Some property lines didn’t load. Don’t rely on gaps in the lines.'); } });
 const gDraft = L.layerGroup().addTo(map), gLand = L.layerGroup().addTo(map), gPts = L.layerGroup().addTo(map), gSel = L.layerGroup().addTo(map), gMe = L.layerGroup().addTo(map);
 const inkLines = () => { const pale = kind !== 'photo'; lines.getContainer()?.classList.toggle('dark', pale); map.getContainer().classList.toggle('pale', pale); }; inkLines(); // Yellow lines vanish on a pale map.
@@ -352,8 +361,8 @@ function drawMapUi() {
   const ui = $('#mapui'), far = map.getZoom() < 13; $('#cross').hidden = S.mode !== 'checkin';
   if (S.mode === 'stand') return drawPlacing();
   if (S.mode) { ui.innerHTML = `<div id="where"><b>Where will you be?</b>Move the map until the spot is in the circle.</div><div class="mapbtns"><button class="btn go" data-act="usespot">Use this spot</button><button class="btn" data-act="gps">Go to where I am</button><button class="btn" data-act="cancelspot">Cancel</button></div>`; return; }
-  const v = S.fix && verdict(S.fix), on = v && !v.on && publicAt(S.fix.lat, S.fix.lng)[0], hrs = S.wind != null ? ahead(wxNow()) : [], c = map.getCenter();
-  ui.innerHTML = `<div class="top">${v ? `<div id="where" class="${v.state}" role="status"><b>${v.title}</b>${v.text}${on ? ` The map shows you in ${esc(on.name)}.` : ''}</div>` : S.watch ? '<div id="where" role="status"><b>Finding where you are</b>This needs open sky and can take a minute.</div>' : S.wind != null ? '' : `<div id="where"><b>${far ? 'Zoom in to see property lines' : 'Tap a property to see whose it is'}</b>${far ? 'They show once you’re a few miles across.' : 'Or check which side of the line you’re on.'}${pubOn ? ' Red outlines are public land.' : ''}</div>`}
+  const v = S.fix && verdict(S.fix), on = v && !v.on && publicAt(S.fix.lat, S.fix.lng)[0], hrs = S.wind != null ? ahead(wxNow()) : [], c = map.getCenter(), gap = !far && noLines(c.lng, c.lat);
+  ui.innerHTML = `<div class="top">${v ? `<div id="where" class="${v.state}" role="status"><b>${v.title}</b>${v.text}${on ? ` The map shows you in ${esc(on.name)}.` : ''}</div>` : S.watch ? '<div id="where" role="status"><b>Finding where you are</b>This needs open sky and can take a minute.</div>' : S.wind != null ? '' : gap ? `<div id="where"><b>No property lines for ${gap} County yet</b>That Alabama county’s map can’t be read here. Stands and check-ins still work.</div>` : `<div id="where"><b>${far ? 'Zoom in to see property lines' : 'Tap a property to see whose it is'}</b>${far ? 'They show once you’re a few miles across.' : 'Or check which side of the line you’re on.'}${pubOn && !inAlabama(c.lng, c.lat) ? ' Red outlines are public land.' : ''}</div>`}
    ${S.wind == null ? '' : `<div class="windbox"><div id="windtxt">${windText()}</div>${hrs.length > 1 ? `<input type="range" id="windhr" min="0" max="${Math.min(47, hrs.length - 1)}" value="${S.wind}" aria-label="Hour">` : ''}</div>`}</div>
   <div class="mapfoot"><div class="mapbtns"><button class="btn go" data-act="gps">${S.watch ? 'Stop showing me' : 'Am I on our land?'}</button><button class="btn" data-act="wind" aria-pressed="${S.wind != null}">Wind</button><button class="btn pubbtn" data-act="public" aria-pressed="${pubOn}">Public land</button>${S.land.length ? '<button class="btn" data-act="fitland">Our land</button>' : ''}</div>
    <div class="mapbtns"><div class="seg" role="group" aria-label="Map type">${Object.entries(MAPS).map(([k, n]) => `<button data-act="base" data-t="${k}" aria-pressed="${k === kind}">${n}</button>`).join('')}</div><button class="btn" data-act="earth">Google Earth</button></div></div>`;
@@ -396,6 +405,7 @@ function crowd() {
 }
 map.on('zoomend resize', crowd); crowd();
 map.on('zoomend', () => { if (S.mode !== 'stand') drawMapUi(); });
+let area = ''; map.on('moveend', () => { const c = map.getCenter(), a = noLines(c.lng, c.lat) + inAlabama(c.lng, c.lat); if (a !== area) { area = a; if (S.mode !== 'stand') drawMapUi(); } });
 document.addEventListener('visibilitychange', () => { if (S.wind != null) drawWind(); });
 map.on('click', async e => {
   if (S.mode === 'stand') return tapDrop(e.latlng);
@@ -403,20 +413,22 @@ map.on('click', async e => {
   gSel.clearLayers(); const dot = L.circleMarker(e.latlng, { radius: 7, color: '#1B2A22', fillColor: '#fff', fillOpacity: 1 }).addTo(gSel);
   if (map.getZoom() < 11) { map.setView(e.latlng, 14); return; }
   const note = pubNote(e.latlng.lat, e.latlng.lng);
-  openSheet('Looking up this property', note + '<p>Asking the state’s parcel map. This can take a few seconds.</p>');
+  const gap = noLines(e.latlng.lng, e.latlng.lat);
+  if (gap) return openSheet(`${gap} County isn’t on the map yet`, `<div class="stack"><p>Alabama has no statewide property map, and this county’s own map can’t be read by the app. You can still place stands and check in here.</p><a class="btn" href="https://www.revenue.alabama.gov/property-tax/county-offices/" target="_blank" rel="noopener">Find the county’s own map</a><button class="btn main" data-act="close">Close</button></div>`);
+  openSheet('Looking up this property', note + '<p>Asking the public parcel map. This can take a few seconds.</p>');
   const mark = sheet.querySelector('h2');
   try { const ps = await parcelsAt(e.latlng.lng, e.latlng.lat); if (!sheet.open || sheet.querySelector('h2') !== mark) return; S.found = ps; dot.remove(); showParcels(ps, note); }
   catch (err) { if (sheet.querySelector('h2') !== mark) return; const l = S.land.filter(l => landCheck([e.latlng.lng, e.latlng.lat], [l.geom]).on);
     if (l.length) { S.found = l.map(x => ({ ...x, geometry: x.geom })); showParcels(S.found, note); }
-    else openSheet(note ? 'Public land here' : 'Couldn’t look that up', `<div class="stack">${note}<p>${navigator.onLine ? 'The state’s parcel server didn’t answer. Try again in a minute.' : 'Owner names need signal. The lines you saved still work.'}</p><button class="btn main" data-act="close">Close</button></div>`); }
+    else openSheet(note ? 'Public land here' : 'Couldn’t look that up', `<div class="stack">${note}<p>${navigator.onLine ? 'The parcel server didn’t answer. Try again in a minute.' : 'Owner names need signal. The lines you saved still work.'}</p><button class="btn main" data-act="close">Close</button></div>`); }
 });
 sheet.addEventListener('close', () => gSel.clearLayers());
 function showParcels(ps, note = '') {
   gSel.clearLayers();
-  if (!ps.length) return openSheet(note ? 'Public land here' : 'No property record here', '<div class="stack">' + note + '<p>The state map has no parcel at that spot. It may be a road, water, or a gap in the county’s records.</p><button class="btn main" data-act="close">Close</button></div>');
+  if (!ps.length) return openSheet(note ? 'Public land here' : 'No property record here', '<div class="stack">' + note + '<p>The public map has no parcel at that spot. It may be a road, water, or a gap in the county’s records.</p><button class="btn main" data-act="close">Close</button></div>');
   ps.forEach(p => polys(p.geometry).forEach(r => L.polygon(r.map(flip), { color: '#fff', weight: 4, fillColor: '#fff', fillOpacity: .2, interactive: false }).addTo(gSel)));
   openSheet(ps.length > 1 ? 'Properties here' : ps[0].owner, `<div class="stack">${note}${ps.map((p, i) => { const own = S.land.some(l => l.id === p.id);
-    return `<div class="stack">${ps.length > 1 ? `<h3>${esc(p.owner)}</h3>` : ''}<p>${acres(p.acres)}, ${esc(p.county)}<br><span class="soft">${p.str ? `Section, township, range: ${esc(p.str)}<br>` : ''}Parcel ${esc(p.parcel || 'number not listed')}, ${YEAR} tax records</span></p>
+    return `<div class="stack">${ps.length > 1 ? `<h3>${esc(p.owner)}</h3>` : ''}<p>${acres(p.acres)}, ${esc(p.county)}<br><span class="soft">${p.str ? `Section, township, range: ${esc(p.str)}<br>` : ''}Parcel ${esc(p.parcel || 'number not listed')}, ${String(p.id).startsWith('al') ? 'county tax map' : `${YEAR} tax records`}</span></p>${ALABAMA.some(c => !c.own && p.id.startsWith(c.fips + '_')) ? '<p class="soft">This county’s public map doesn’t include owner names.</p>' : ''}
     ${own ? `<p class="verdict on">This is marked as our land.</p><button class="btn bad" data-act="dropland" data-id="${p.id}">Remove from our land</button>` : `<button class="btn go big" data-act="addland" data-i="${i}">Add to our land</button><p class="soft">Add it only if you have permission to hunt here.</p>`}</div>`; }).join('')}<button class="btn" data-act="close">Close</button></div>`);
 }
 function saveLand(p) {
@@ -530,23 +542,24 @@ function leavePlacing(tab) {
 function personSheet(id) { const m = member(id); openSheet(m ? m.name : 'Add someone', `<form data-form="person" data-id="${id || ''}">${m ? '' : '<p>For kids or anyone without the app. You can check them in and out from your phone.</p>'}${field('Name', 'name', `value="${esc(m?.name)}" maxlength="40" required`)}${field('Mobile number (optional)', 'phone', `type="tel" value="${esc(m?.phone)}" maxlength="20"`)}<button class="btn main big">Save</button>${m && id !== me ? `<button type="button" class="btn bad" data-act="dropperson" data-id="${id}">Remove from the board</button>` : ''}<button type="button" class="btn" data-act="close">Cancel</button></form>`); }
 function textBody(c) { return `${c.name} checked in to hunt: ${c.place}. Out by ${when(c.dueAt)}. https://maps.google.com/?q=${c.lat.toFixed(5)},${c.lng.toFixed(5)}${c.note ? ' ' + c.note : ''}`; }
 async function saveOffline() {
-  const b = pad(campBounds(), .75), keepKind = kind === 'topo' ? 'topo' : 'photo'; let urls = [], top = 17; // OpenStreetMap doesn't allow saving areas.
-  const build = t => [12, 13, 14, 15, 16].filter(z => z <= t).flatMap(z => tilesIn(b, z).map(a => baseTile(keepKind, ...a))).concat(keepKind === 'photo' && t >= 17 ? tilesIn(b, 17).map(a => sharpTile(...a)) : []).concat([13, 14, 15, 16, 17].filter(z => z <= t).flatMap(z => tilesIn(b, z).map(a => parcelTile(...a))));
-  while ((urls = build(top)).length > 2500 && top > 13) top--;
+  const b = pad(campBounds(), .75), keepKind = kind === 'topo' ? 'topo' : 'photo'; let urls = [], top = 17; const vecs = new Map(); // OpenStreetMap doesn't allow saving areas.
+  const build = t => [12, 13, 14, 15, 16].filter(z => z <= t).flatMap(z => tilesIn(b, z).map(a => baseTile(keepKind, ...a))).concat(keepKind === 'photo' && t >= 17 ? tilesIn(b, 17).map(a => sharpTile(...a)) : []).concat([13, 14, 15, 16, 17].filter(z => z <= t).flatMap(z => tilesIn(b, z).flatMap(a => lineParts(...a)).flatMap(p => p.img || p.vec.map(v => (vecs.set(v.url, v), v.url)))));
+  while ((urls = [...new Set(build(top))]).length > 2500 && top > 13) top--;
   if (urls.length > 2500) return toast('Your land is spread over too wide an area to save at once.');
   let stop = false, done = 0, bad = 0;
-  openSheet('Saving the map', `<div class="stack"><p id="prog" role="status">Starting</p><progress id="bar" max="${urls.length}" value="0" style="width:100%"></progress><p class="soft">Keep this screen open. The state’s server is slow, so this can take several minutes.</p><button class="btn" data-act="stopsave">Stop</button></div>`);
+  openSheet('Saving the map', `<div class="stack"><p id="prog" role="status">Starting</p><progress id="bar" max="${urls.length}" value="0" style="width:100%"></progress><p class="soft">Keep this screen open. The map servers can be slow, so this can take several minutes.</p><button class="btn" data-act="stopsave">Stop</button></div>`);
   acts.stopsave = () => { stop = true; closeSheet(); }; const onClose = () => stop = true; sheet.addEventListener('close', onClose, { once: true });
   try { await navigator.storage?.persist?.(); } catch {}
   let cache; try { cache = await caches.open('tiles-saved'); } catch { return openSheet('Can’t save here', '<p>This browser won’t store maps. Open the app from your home screen and try again.</p>'); }
-  const work = [...urls], one = async u => { if (await cache.match(u)) return; const r = await fetch(u, { signal: AbortSignal.timeout(45000) }); if (!r.ok || !(r.headers.get('content-type') || '').startsWith('image/')) throw 0; await cache.put(u, r); };
+  const work = [...urls], keepVec = async u => { const hit = await cache.match(u); if (hit) return hit; const r = await fetch(u, { signal: AbortSignal.timeout(45000) }); if (!r.ok || (await r.clone().json()).error) throw 0; await cache.put(u, r.clone()); return r; },
+    one = async u => { if (vecs.has(u)) return vecBlock(vecs.get(u), keepVec); if (await cache.match(u)) return; const r = await fetch(u, { signal: AbortSignal.timeout(45000) }); if (!r.ok || !(r.headers.get('content-type') || '').startsWith('image/')) throw 0; await cache.put(u, r); };
   await Promise.all([1, 2, 3, 4].map(async () => { while (work.length && !stop) { const u = work.shift(); try { await one(u); } catch { try { await one(u); } catch { bad++; } } done++; const p = $('#prog'); if (p && !stop) { p.textContent = `${done} of ${urls.length} pieces`; $('#bar').value = done; } } }));
   sheet.removeEventListener('close', onClose);
   if (stop) return toast('Stopped. What’s saved so far is kept.');
   if (!bad) ls.set('offline-' + campId, JSON.stringify({ at: Date.now() })); draw();
   openSheet(bad ? 'Some of the map is missing' : 'Map saved', `<div class="stack"><p>${bad ? `${bad} of ${urls.length} pieces didn’t download. Run it again to fill the gaps.` : `Property lines and the ${keepKind === 'topo' ? 'topo map' : 'aerial photos'} around your land now work on this phone without signal.`}</p>${bad ? '<button class="btn main" data-act="save">Try again</button>' : ''}<button class="btn" data-act="close">Close</button></div>`);
 }
-function findSheet() { openSheet('Find land by owner', `<form data-form="find"><p>Search the way the name appears on the tax bill, usually last name first. For a hunting club or company, use its name.</p><label>County<select name="fips" required><option value="">Choose a county</option>${COUNTIES.map(c => `<option value="${c.fips}" ${ls.get('fips') === c.fips ? 'selected' : ''}>${c.name}</option>`).join('')}</select></label>${field('Owner name', 'name', 'required minlength="3" autocomplete="off"')}<p class="err"></p><button class="btn main big">Search</button><button type="button" class="btn" data-act="close">Close</button></form><div id="hits" style="margin-top:16px"></div>`); }
+function findSheet() { openSheet('Find land by owner', `<form data-form="find"><p>Search the way the name appears on the tax bill, usually last name first. For a hunting club or company, use its name.</p><label>County<select name="fips" required><option value="">Choose a county</option>${[['Mississippi', COUNTIES], ['Alabama', ALABAMA.filter(c => c.own)]].map(([st, l]) => `<optgroup label="${st}">${l.map(c => `<option value="${c.fips}" ${ls.get('fips') === c.fips ? 'selected' : ''}>${c.name}</option>`).join('')}</optgroup>`).join('')}</select><small class="soft">Alabama counties that don’t share owner names aren’t listed. Find that land on the map instead.</small></label>${field('Owner name', 'name', 'required minlength="3" autocomplete="off"')}<p class="err"></p><button class="btn main big">Search</button><button type="button" class="btn" data-act="close">Close</button></form><div id="hits" style="margin-top:16px"></div>`); }
 
 /* ---------- actions ---------- */
 const acts = {
@@ -625,7 +638,7 @@ document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, b = f.querySelector('button:not([type=button])'), err = f.querySelector('.err'), t = b.textContent; if (err) err.textContent = ''; b.disabled = true;
   if (['find', 'join', 'create', 'idea'].includes(f.dataset.form)) b.textContent = { find: 'Searching', idea: 'Sending' }[f.dataset.form] || 'One moment';
   try { await forms[f.dataset.form](f); } catch (x) { console.error(x);
-    const m = x.name === 'TimeoutError' ? 'The state’s server took too long. Try again.' : ['unavailable', 'auth/network-request-failed'].includes(x.code) || x.name === 'TypeError' ? 'This step needs signal. Try again when you’re connected.' : x.code === 'permission-denied' ? 'The database refused that. Check that the security rules were published.' : /^auth\//.test(x.code) ? 'Couldn’t sign in to the database. Check that Anonymous sign-in is turned on.' : x.message || 'That didn’t work. Try again.'; if (err) err.textContent = m; else toast(m); }
+    const m = x.name === 'TimeoutError' ? 'The parcel server took too long. Try again.' : ['unavailable', 'auth/network-request-failed'].includes(x.code) || x.name === 'TypeError' ? 'This step needs signal. Try again when you’re connected.' : x.code === 'permission-denied' ? 'The database refused that. Check that the security rules were published.' : /^auth\//.test(x.code) ? 'Couldn’t sign in to the database. Check that Anonymous sign-in is turned on.' : x.message || 'That didn’t work. Try again.'; if (err) err.textContent = m; else toast(m); }
   b.disabled = false; b.textContent = t;
 });
 addEventListener('online', draw); addEventListener('offline', draw);
