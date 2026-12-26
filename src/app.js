@@ -8,7 +8,7 @@ import { TYPES, iconOf, labelOf, autoName, groupOf, wordFor, tally } from './sta
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const VERSION = '1.7.0', MIN = 6e4, HR = 60 * MIN;
+const VERSION = '1.8.0', MIN = 6e4, HR = 60 * MIN;
 // Practice camps (no database) and shared camps are remembered separately.
 const PRE = window.STAND_CHECK_CONFIG?.projectId ? 'sc-' : 'cb-';
 const ls = { get: k => { try { return localStorage.getItem(PRE + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(PRE + k) : localStorage.setItem(PRE + k, v); } catch {} } };
@@ -135,11 +135,53 @@ function boardView() {
      <div class="acts">${c.memberId === me ? `<button class="btn" data-act="extend" data-id="${c.id}">Stay 1 hour longer</button>${c.pending ? `<button class="btn" data-act="textit" data-id="${c.id}">Text it instead</button>` : ''}` :
       `${tel ? `<a class="btn" href="tel:${tel}">Call</a>` : ''}<button class="btn" data-act="outfor" data-id="${c.id}">Check out</button>`}
      ${c.lat != null ? `<button class="btn" data-act="show" data-lat="${c.lat}" data-lng="${c.lng}">Show on map</button>` : ''}</div></li>`; };
+  const soon = booked().filter(r => r.from < new Date().setHours(48, 0, 0, 0));
   const last = id => S.checkins.find(c => c.memberId === id && c.outAt);
   return `<div class="sticky">${mine ? `<button class="btn main big" data-act="out">Check out, I’m out of the woods</button>` : `<button class="btn go big" data-act="in">Check in to hunt</button>`}</div>${camps.filter(c => c.in && c.id !== campId).map(c => `<p class="note"><b>You’re still checked in at ${esc(c.name || 'another camp')}.</b><br><button class="btn" style="margin-top:8px" data-act="switch" data-id="${c.id}">Open that camp</button></p>`).join('')}${signalNote()}
    <section><h2>In the woods</h2>${out.length ? `<ul class="tags">${out.sort((a, b) => a.dueAt - b.dueAt).map(tag).join('')}</ul>` : '<p class="empty">Nobody is checked in.</p>'}</section>
+   ${soon.length ? `<section><h2>Reserved</h2>${bookedList(soon)}</section>` : ''}
    ${home.length ? `<section><h2>Out of the woods</h2><ul class="tags home">${home.map(m => { const l = last(m.id); return `<li class="tag"><p class="name">${esc(m.name)}</p>${l && sameDay(l.outAt, now) ? `<small>Out at ${clock(l.outAt)}</small>` : ''}</li>`; }).join('')}</ul></section>` : ''}`;
 }
+/* ---------- reservations ---------- */
+// Kept inside each stand's record: stand.res = { id: { memberId, name, from, to, note, by, at } }.
+const booked = () => { const all = S.stands.filter(s => groupOf(s) === 'stand').flatMap(s => Object.entries(s.res || {}).map(([id, r]) => ({ ...r, id, stand: s })));
+  // Two phones without signal can book the same time. Whoever booked first keeps it.
+  for (const r of all) r.first = all.find(o => o !== r && o.stand === r.stand && o.from < r.to && r.from < o.to && (o.at < r.at || (o.at === r.at && o.id < r.id)));
+  return all.filter(r => r.to > Date.now()).sort((a, b) => a.from - b.from); };
+const whoIs = r => member(r.memberId)?.name || r.name;
+const dayOf = t => { const n = new Date(), d = new Date(t), gap = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - new Date(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5); return gap === 0 ? 'Today' : gap === 1 ? 'Tomorrow' : d.toLocaleDateString([], { weekday: 'long', month: 'short', day: 'numeric' }); };
+const hours = r => `${clock(r.from)} to ${clock(r.to)}`;
+function bookedList(list) {
+  const days = new Map(); for (const r of list) { const d = dayOf(r.from); days.set(d, [...(days.get(d) || []), r]); }
+  return [...days].map(([d, rs]) => `<h3 class="day">${d}</h3><ul class="rows">${rs.map(r => `<li>${badge(r.stand.type)}<div class="grow"><b>${esc(whoIs(r))}</b>, ${esc(r.stand.name)}<small>${hours(r)}${r.note ? `<br>${esc(r.note)}` : ''}${r.first ? `<br><b class="err">${esc(whoIs(r.first))} booked this first, so pick another stand or time.</b>` : ''}${r.stand.pending ? '<br><b>Not sent yet</b>' : ''}</small></div><button class="btn" data-act="unbook" data-id="${r.id}">Cancel</button></li>`).join('')}</ul>`).join('');
+}
+const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const atTime = (day, time) => { const [y, m, d] = day.split('-').map(Number), [h, n] = time.split(':').map(Number); return +new Date(y, m - 1, d, h, n); };
+// Usual sits: in an hour before sunrise, out an hour after sunset.
+function slot(day, kind) {
+  const [y, m, d] = day.split('-').map(Number), at = campSpot() || { lat: 32.75, lng: -89.7 }, st = sun(new Date(y, m - 1, d, 12), at.lat, at.lng), five = 5 * MIN;
+  const early = hhmm(Math.floor((+st.sunrise - HR) / five) * five), late = hhmm(Math.ceil((+st.sunset + HR) / five) * five);
+  return { am: [early, '12:00'], pm: ['12:00', late], day: [early, late] }[kind];
+}
+function bookSheet(standId) {
+  const stands = S.stands.filter(s => groupOf(s) === 'stand'); if (!stands.length) return toast('Add a stand first, then you can reserve it.'); if (!member(me)) return whoSheet();
+  const now = new Date(), today = new Date().getHours() < 15, d = today ? now : new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1), day = ymd(d), [from, to] = slot(day, today ? 'pm' : 'am');
+  openSheet('Reserve a stand', `<form data-form="book"><label>Stand<select name="stand">${stands.map(s => `<option value="${s.id}" ${s.id === standId ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label>
+   ${S.members.length > 1 ? `<label>Who’s it for<select name="who">${S.members.map(m => `<option value="${m.id}" ${m.id === me ? 'selected' : ''}>${esc(m.name)}${m.id === me ? ' (you)' : ''}</option>`).join('')}</select></label>` : ''}
+   <label>Day<input type="date" name="day" value="${day}" min="${ymd(now)}" max="${ymd(new Date(+now + 180 * 864e5))}" required></label>
+   <div class="pair"><button type="button" class="btn" data-act="slot" data-s="am">Morning</button><button type="button" class="btn" data-act="slot" data-s="pm">Afternoon</button><button type="button" class="btn" data-act="slot" data-s="day">All day</button></div>
+   <div class="two"><label>From<input type="time" name="from" value="${from}" required></label><label>To<input type="time" name="to" value="${to}" required></label></div>
+   <div id="avail" role="status"></div>
+   <label>Note (optional)<input name="note" maxlength="140" autocomplete="off"></label><p class="err"></p><button class="btn go big">Reserve it</button><button type="button" class="btn" data-act="close">Cancel</button></form>`);
+  avail();
+}
+function avail() { const f = sheet.querySelector('[data-form=book]'), el = $('#avail'); if (!f || !el || !f.day.value) return;
+  const a = atTime(f.day.value, '00:00'), z = a + 864e5, taken = booked().filter(r => r.stand.id === f.stand.value && r.from < z && r.to > a && !r.first);
+  el.innerHTML = `<p class="verdict ${taken.length ? 'unsure' : 'on'}">${taken.length ? `Already taken: ${taken.map(r => `${esc(whoIs(r))}, ${hours(r)}`).join('; ')}` : 'Nobody has it that day.'}</p>`; }
+sheet.addEventListener('change', e => { if (e.target.closest('[data-form=book]')) avail(); });
+// Someone else's hold on a stand between now and a given time.
+const heldBy = (standId, who, until) => booked().find(r => r.stand.id === standId && !r.first && r.memberId !== who && r.from < until);
+
 /* ---------- alerts ---------- */
 const alertsOn = store.shared && alerts.available;
 const alertPrefs = () => { try { return JSON.parse(ls.get('alerts-' + campId)); } catch { return null; } };
@@ -227,6 +269,7 @@ function standsView() {
     return `<li>${badge(s.type, who.length)}<div class="grow"><b>${esc(s.name)}</b><small>${labelOf(s.type)}${who.length ? `<br><b>${esc(who.join(', '))} ${who.length > 1 ? 'are' : 'is'} there now</b>` : ''}${v.state === 'off' ? '<br><b class="err">Off our land</b>' : v.state === 'unsure' ? '<br>Close to the property line' : ''}</small></div><button class="btn" data-act="stand" data-id="${s.id}">Edit</button></li>`; };
   const section = (g, title, none) => { const list = S.stands.filter(s => groupOf(s) === g); return `<section><h2>${title}</h2>${list.length ? `<ul class="rows">${list.map(row).join('')}</ul>` : `<p class="empty">${none}</p>`}</section>`; };
   return `<div class="sticky"><button class="btn go big" data-act="place">${d.length ? `Finish placing ${tally(d)}` : 'Add to the map'}</button></div>${signalNote()}
+  <section><h2>Reservations</h2>${booked().length ? bookedList(booked()) : '<p class="empty" style="margin-bottom:12px">Nobody has reserved a stand.</p>'}<button class="btn main" data-act="book">Reserve a stand</button></section>
   ${section('stand', 'Our stands', 'No stands yet. Tap the button above, then tap the map wherever there’s a stand.')}
   ${section('feeder', 'Our feeders', 'No feeders yet. Add them the same way, and pick Feeder.')}
   ${section('camera', 'Our trail cameras', 'No cameras yet. Add them the same way, and pick Camera.')}`;
@@ -380,14 +423,15 @@ const dueFrom = v => { const [h, m] = v.split(':').map(Number), d = new Date(); 
 function darkTime() { const b = campBounds(), n = new Date(); const t = +sunset(n, b ? (b.n + b.s) / 2 : 32.75, b ? (b.e + b.w) / 2 : -89.7) + HR; return Math.ceil(t / (5 * MIN)) * 5 * MIN; }
 function checkinSheet(keep) {
   if (!keep) { const now = Date.now(), noon = new Date().setHours(12, 0, 0, 0), dark = darkTime();
-    D = { who: me, spot: null, stand: null, due: hhmm(now < noon - HR ? noon : now < dark - 30 * MIN ? dark : now + 3 * HR), note: '' }; }
+    const mine = booked().find(r => r.memberId === me && !r.first && r.from < now + 2 * HR);
+    D = { who: me, spot: null, stand: mine?.stand.id || null, due: mine ? hhmm(mine.to) : hhmm(now < noon - HR ? noon : now < dark - 30 * MIN ? dark : now + 3 * HR), note: '' }; }
   const out = active(), dark = darkTime();
   const free = S.members.filter(m => !out.some(c => c.memberId === m.id)); if (!free.some(m => m.id === D.who)) D.who = free[0]?.id;
   const radio = (v, t, sub) => `<label><input type="radio" name="place" value="${v}" ${D.stand === v || (D.spot && v === D.spot.via) ? 'checked' : ''}><span>${t}${sub ? `<small>${sub}</small>` : ''}</span></label>`;
   const v = placeVerdict();
   openSheet('Check in to hunt', `<form data-form="checkin">
    ${free.length > 1 ? `<label>Who’s going in<select name="who">${free.map(m => `<option value="${m.id}" ${m.id === D.who ? 'selected' : ''}>${esc(m.name)}${m.id === me ? ' (you)' : ''}</option>`).join('')}</select></label>` : ''}
-   <fieldset><legend>Where</legend><div class="pick">${S.stands.filter(s => groupOf(s) === 'stand').map(s => { const c = out.filter(c => c.standId === s.id); return radio(s.id, `<span class="inl">${badge(s.type)}${esc(s.name)}</span>`, c.length ? `${esc(c.map(c => member(c.memberId)?.name || c.name).join(', '))} is there now` : ''); }).join('')}
+   <fieldset><legend>Where</legend><div class="pick">${S.stands.filter(s => groupOf(s) === 'stand').map(s => { const c = out.filter(c => c.standId === s.id); return radio(s.id, `<span class="inl">${badge(s.type)}${esc(s.name)}</span>`, [c.length ? `${esc(c.map(c => member(c.memberId)?.name || c.name).join(', '))} is there now` : '', (r => r ? `Reserved for ${r.memberId === D.who ? (r.memberId === me ? 'you' : esc(whoIs(r))) : esc(whoIs(r))}, ${dayOf(r.from) === 'Today' ? '' : dayOf(r.from) + ' '}${hours(r)}` : '')(booked().find(r => r.stand.id === s.id && !r.first && r.from < Date.now() + 12 * HR))].filter(Boolean).join('<br>')); }).join('')}
    ${radio('gps', 'Where I’m standing now', D.spot?.via === 'gps' ? `Found, good to about ${Math.round(D.spot.acc * 1.09361)} yards` : '')}${radio('map', 'A spot on the map', D.spot?.via === 'map' ? 'Spot picked' : '')}</div></fieldset>
    <div id="placev">${v}</div>
    <label>Out of the woods by<input type="time" name="due" value="${D.due}" required></label>
@@ -416,7 +460,7 @@ function checkOut(memberId) { S.checkins.filter(c => c.memberId === memberId && 
 /* ---------- stands, people, offline ---------- */
 const typePicker = (cur, act) => `<div class="types" role="group" aria-label="What to place">${Object.entries(TYPES).map(([k, t]) => `<button type="button" data-act="${act}" data-t="${k}" data-g="${groupOf({ type: k })}" aria-pressed="${k === cur}" aria-label="${t.label}">${t.icon}<span>${t.short}</span></button>`).join('')}</div>`;
 function standSheet(id) { const s = S.stands.find(s => s.id === id), v = verdict(s, 'It’s'); S.editType = s.type || null; map.setView([s.lat, s.lng], Math.max(15, map.getZoom()));
-  openSheet(s.name, `<form data-form="stand" data-id="${id}"><p class="verdict ${v.state}">${v.title}<br><span style="font-weight:400">${v.text}</span></p>${field('Name', 'name', `value="${esc(s.name)}" maxlength="40" required`)}<div><p style="font-weight:600;margin-bottom:6px">What is it?</p>${typePicker(s.type, 'etype')}</div><button class="btn go big">Save changes</button><button type="button" class="btn" data-act="movestand" data-id="${id}">Move it on the map</button><a class="btn" target="_blank" rel="noopener" href="https://maps.google.com/?q=${s.lat},${s.lng}">Open in Google Maps</a><a class="btn" target="_blank" rel="noopener" href="${earthUrl(s.lat, s.lng, 500)}">Open in Google Earth</a><button type="button" class="btn bad" data-act="dropstand" data-id="${id}">Remove this ${wordFor(s)}</button><button type="button" class="btn" data-act="close">Close</button></form>`); }
+  openSheet(s.name, `<form data-form="stand" data-id="${id}"><p class="verdict ${v.state}">${v.title}<br><span style="font-weight:400">${v.text}</span></p>${field('Name', 'name', `value="${esc(s.name)}" maxlength="40" required`)}<div><p style="font-weight:600;margin-bottom:6px">What is it?</p>${typePicker(s.type, 'etype')}</div><button class="btn go big">Save changes</button>${groupOf(s) === 'stand' ? `${booked().some(r => r.stand.id === id) ? `<div>${bookedList(booked().filter(r => r.stand.id === id))}</div>` : ''}<button type="button" class="btn main" data-act="book" data-id="${id}">Reserve this stand</button>` : ''}<button type="button" class="btn" data-act="movestand" data-id="${id}">Move it on the map</button><a class="btn" target="_blank" rel="noopener" href="https://maps.google.com/?q=${s.lat},${s.lng}">Open in Google Maps</a><a class="btn" target="_blank" rel="noopener" href="${earthUrl(s.lat, s.lng, 500)}">Open in Google Earth</a><button type="button" class="btn bad" data-act="dropstand" data-id="${id}">Remove this ${wordFor(s)}</button><button type="button" class="btn" data-act="close">Close</button></form>`); }
 
 /* ---------- placing stands: drop as many as you like, then save them all ---------- */
 let P = [], sel = -1, kindOf = 'elevated'; // P: stands dropped but not saved. Kept on the phone in case the app closes.
@@ -496,7 +540,9 @@ const acts = {
   wind: () => { S.wind = S.wind == null ? 0 : null; if (S.wind != null) loadWx(); drawMapUi(); drawWind(); },
   windmap: () => { S.wind = 0; toMap(() => { if (S.stands.length || S.land.length) fit(campBounds()); drawMapUi(); drawWind(); }); }, wxload: () => loadWx(true),
   earth: () => { const c = map.getCenter(); window.open(earthUrl(c.lat, c.lng, Math.min(4e5, 156543 * Math.cos(c.lat * Math.PI / 180) / 2 ** map.getZoom() * map.getSize().y * 1.6)), '_blank', 'noopener'); }, kml: saveKml,
-  idea: ideaSheet,
+  idea: ideaSheet, book: d => bookSheet(d.id),
+  slot: d => { const f = sheet.querySelector('[data-form=book]'); if (!f.day.value) return; [f.from.value, f.to.value] = slot(f.day.value, d.s); avail(); },
+  unbook: d => { const r = booked().find(r => r.id === d.id); if (!r) return; const yours = r.memberId === me || r.by === me; ask('Cancel this reservation?', `${whoIs(r)}, ${r.stand.name}, ${dayOf(r.from)}, ${hours(r)}.${yours ? '' : ` Check with ${whoIs(r)} first.`}`, 'Yes, cancel it', () => { store.entry(campId, 'stands', r.stand.id, 'res', r.id, null); toast('Reservation canceled'); }, true); sheet.querySelector('.stack > .btn:last-child').textContent = 'Keep it'; },
   alerton: () => { if (!member(me)) return whoSheet(); const p = { in: true, out: true, late: true }, id = campId; alertWork('Turning on', async () => { await alerts.turnOn(id, me, p); keepPrefs(p); }, 'Alerts are on. Send a test to be sure.'); },
   alertoff: () => { const id = campId; alertWork('Turning off', async () => { await alerts.turnOff(id); keepPrefs(null); ls.set('alertmark-' + id, null); }, 'Alerts are off for this camp'); },
   alerttest: () => { const id = campId; alertWork('Sending', () => alerts.test(id), 'Test sent. It should show up in a few seconds.'); },
@@ -508,8 +554,8 @@ const acts = {
   ddel: () => { P.splice(sel, 1); sel = P.length - 1; keep(); drawDrafts(); drawPlacing(); },
   dgps: async (d, b) => { b.disabled = true; b.textContent = 'Finding you'; try { const p = await locate(); if (S.mode !== 'stand') return; dropPin(p, p.acc); map.setView([p.lat, p.lng], Math.max(17, map.getZoom())); } catch (e) { toast(e.message); if (S.mode === 'stand') drawPlacing(); } },
   etype: d => { S.editType = d.t; sheet.querySelectorAll('.types button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === d.t)); },
-  stand: d => standSheet(d.id), dropstand: d => ask(`Remove this ${wordFor(S.stands.find(s => s.id === d.id))}?`, 'It disappears from everyone’s map.', 'Remove it', () => drop('stands', d.id), true),
-  person: d => personSheet(d.id), dropperson: d => ask(`Remove ${member(d.id).name}?`, 'Their past check-ins stay in the log.', 'Remove', () => { checkOutQuiet(d.id); drop('members', d.id); }, true),
+  stand: d => standSheet(d.id), dropstand: d => ask(`Remove this ${wordFor(S.stands.find(s => s.id === d.id))}?`, booked().some(r => r.stand.id === d.id) ? 'It disappears from everyone’s map, and its reservations are canceled.' : 'It disappears from everyone’s map.', 'Remove it', () => drop('stands', d.id), true),
+  person: d => personSheet(d.id), dropperson: d => ask(`Remove ${member(d.id).name}?`, 'Their past check-ins stay in the log.', 'Remove', () => { checkOutQuiet(d.id); S.stands.forEach(s => Object.entries(s.res || {}).forEach(([id, r]) => r.memberId === d.id && store.entry(campId, 'stands', s.id, 'res', id, null))); drop('members', d.id); }, true),
   addland: d => { const p = S.found[d.i]; saveLand(p); closeSheet(); toast(`Added ${p.owner} to our land`); },
   dropland: d => { drop('land', d.id); closeSheet(); toast('Removed from our land'); },
   showland: d => { const l = S.land.find(l => l.id === d.id); setTab(innerWidth < 900 ? 'map' : S.tab); setTimeout(() => { fit(bounds(geomPoints(l.geom))); }, 50); },
@@ -525,6 +571,15 @@ const acts = {
 const checkOutQuiet = id => S.checkins.filter(c => c.memberId === id && !c.outAt).forEach(c => patch('checkins', c.id, { outAt: Date.now(), outBy: me || null }));
 document.addEventListener('click', e => { const t = e.target.closest('[data-tab]'); if (t) { if (S.mode === 'stand') { if (t.dataset.tab !== 'map') leavePlacing(t.dataset.tab); return; } S.mode = null; return setTab(t.dataset.tab); } const b = e.target.closest('[data-act]'); if (b && !b.disabled) acts[b.dataset.act]?.(b.dataset, b); });
 const forms = {
+  book(f) {
+    const from = atTime(f.day.value, f.from.value), to = atTime(f.day.value, f.to.value), who = f.who?.value || me, st = S.stands.find(s => s.id === f.stand.value), m = member(who);
+    if (!st || !m) throw new Error('That stand or person was just removed. Close this and try again.'); if (to <= from) throw new Error('The end time has to be later than the start.'); if (to <= Date.now()) throw new Error('That time has already passed.');
+    const all = booked().filter(r => !r.first && r.from < to && from < r.to), taken = all.find(r => r.stand.id === st.id), other = all.find(r => r.memberId === who);
+    if (taken) throw new Error(`${taken.memberId === me ? 'You already have' : whoIs(taken) + ' has'} ${st.name} then, ${hours(taken)}. Pick another stand or time.`);
+    if (other) throw new Error(`${who === me ? 'You already have' : m.name + ' already has'} ${other.stand.name} reserved, ${hours(other)}. Cancel that one first.`);
+    for (const [id, r] of Object.entries(st.res || {})) if (r.to < Date.now() - 7 * 864e5) store.entry(campId, 'stands', st.id, 'res', id, null); // Tidy up old ones.
+    store.entry(campId, 'stands', st.id, 'res', rand(12), { memberId: who, name: m.name, from, to, note: f.note.value.trim(), by: me || null, at: Date.now() });
+    closeSheet(); toast(navigator.onLine ? `${st.name} is reserved for ${who === me ? 'you' : m.name}` : 'Saved on this phone. No signal, so the family can’t see it yet.'); },
   async idea(f) { if (!navigator.onLine) throw new Error('No signal right now. Your message is saved here, so come back and send it later.');
     await alerts.suggest(campId, { text: f.text.value, reply: f.reply.value.trim(), member: me, device: phoneKind(), version: VERSION }); ls.set('idea', null); closeSheet(); toast('Sent to Chris. Thank you!'); },
   async create(f) { const id = rand(12); await store.createCamp(id, { name: f.name.value.trim(), createdAt: Date.now() }); openCamp(id); },
@@ -535,6 +590,7 @@ const forms = {
   checkin(f) { keepForm(); const p = place(); if (!p) throw new Error('Pick where you’ll be.'); if (!D.who) throw new Error('Everyone is already checked in.');
     const v = verdict(p, 'That’s'), busy = active().filter(c => p.standId && c.standId === p.standId), warn = [];
     if (busy.length) warn.push(`${busy.map(c => c.name).join(', ')} is already at ${p.name}.`);
+    const hold = p.standId && heldBy(p.standId, D.who, dueFrom(D.due)); if (hold) warn.push(`${whoIs(hold)} has ${p.name} reserved ${dayOf(hold.from) === 'Today' ? 'today' : dayOf(hold.from)}, ${hours(hold)}.`);
     if (v.state === 'off') warn.push('That spot is off our land. Go only if you have the landowner’s permission.');
     if (v.state === 'unsure') warn.push('That spot is too close to the property line for the map to be sure.');
     if (warn.length) ask('Before you go', warn.join(' '), 'Check in anyway', () => doCheckin(p, v), true); else doCheckin(p, v); },

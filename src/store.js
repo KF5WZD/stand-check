@@ -2,7 +2,7 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, signInAnonymously } from 'firebase/auth';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, setDoc, updateDoc, deleteDoc,
-  getDocFromServer, onSnapshot, query, orderBy, limit } from 'firebase/firestore';
+  getDocFromServer, onSnapshot, FieldPath, deleteField, query, orderBy, limit } from 'firebase/firestore';
 
 export function makeStore(cfg, onError) {
   return cfg && cfg.projectId && cfg.apiKey ? cloud(cfg, onError) : local();
@@ -29,6 +29,8 @@ function cloud(cfg, onError) {
     },
     set: (id, col, key, data) => send(setDoc(doc(db, 'camps', id, col, key), data)),
     update: (id, col, key, data) => send(updateDoc(doc(db, 'camps', id, col, key), data)),
+    // One entry inside a record, so two phones adding entries at once don't erase each other's.
+    entry: (id, col, key, field, sub, value) => send(updateDoc(doc(db, 'camps', id, col, key), new FieldPath(field, sub), value ?? deleteField())),
     remove: (id, col, key) => send(deleteDoc(doc(db, 'camps', id, col, key)))
   };
 }
@@ -50,6 +52,7 @@ function local() {
     }),
     set: (id, col, key, data) => edit(id, col, c => { c[key] = data; }),
     update: (id, col, key, data) => edit(id, col, c => { Object.assign(c[key] ??= {}, data); }),
+    entry: (id, col, key, field, sub, value) => edit(id, col, c => { if (!c[key]) return; const f = c[key][field] ??= {}; if (value) f[sub] = value; else delete f[sub]; }),
     remove: (id, col, key) => edit(id, col, c => { delete c[key]; })
   };
 }
