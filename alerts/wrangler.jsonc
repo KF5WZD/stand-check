@@ -1,0 +1,18 @@
+{
+  // Stand Check alerts: sends check-in, check-out and late notices to phones.
+  "name": "stand-check-alerts",
+  "main": "src/index.js",
+  "compatibility_date": "2025-09-01",
+  "workers_dev": true,
+  "durable_objects": { "bindings": [ { "name": "CAMP", "class_name": "Camp" }, { "name": "HUB", "class_name": "Hub" } ] },
+  "migrations": [ { "tag": "v1", "new_sqlite_classes": ["Camp", "Hub"] } ],
+  // All public values. The helper makes its own private keys on first run and never shows them.
+  "vars": {
+    "SITE": "https://kf5wzd.github.io",
+    "APP": "https://kf5wzd.github.io/stand-check/",
+    "PROJECT": "stand-check",
+    "API_KEY": "AIzaSyD8DimIFMl-44jONbR4jmlRfBm16PGt2s4",
+    "TIMEZONE": "America/Chicago",
+    "LATE_MINUTES": "30"
+  }
+}

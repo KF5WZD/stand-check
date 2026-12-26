@@ -34,7 +34,7 @@ GitHub Pages publishes this repo at https://kf5wzd.github.io/stand-check/ from t
 - **No live tracking.** A location is stored only when someone checks in or adds a stand.
 - **Checking in needs signal to reach the family.** Without it, the phone keeps the check-in, marks it "Not sent yet" and offers to text it instead.
 - **More than one camp.** Tap the camp name at the top to switch, join or start another. Each phone keeps its own list, so keep your camp codes somewhere safe.
-- **There are no alarms.** The board marks someone late, but nobody's phone buzzes. Someone has to look.
+- **Alerts are a backup.** Each phone can turn on alerts for check-ins, check-outs and anyone 30 minutes late. They need signal, so still look at the board.
 - **Property lines are not a survey.** They come from the state's 2024 parcel release, built from county tax maps.
 - Anyone with the camp code can see and change the board.
 
@@ -47,6 +47,10 @@ GitHub Pages publishes this repo at https://kf5wzd.github.io/stand-check/ from t
 - Sun and moon: SunCalc, worked out on the phone.
 - Google Earth can't be built into other apps. The app opens it at your spot, and can save your camp as a KML file for it.
 
+## Phone alerts
+
+The `alerts` folder is a small Cloudflare Worker that sends the notices. To set it up: in Cloudflare, open **Workers & Pages**, create an application by importing this repo, set the root directory (or path) to `alerts`, keep the name `stand-check-alerts`, and deploy. Then put its `workers.dev` address in `STAND_CHECK_ALERTS` in `config.js`. It makes its own signing keys on first run, and any later change to `alerts` on `main` deploys by itself. To change the late time, edit `LATE_MINUTES` in `alerts/wrangler.jsonc` and the wording in `src/alerts.js`.
+
 ## Change the code
 
-`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v12` in `sw.js`.
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v13` in `sw.js`.

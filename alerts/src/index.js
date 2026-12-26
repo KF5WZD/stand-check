@@ -1,0 +1,135 @@
+// Phones say "check-in X changed". This helper reads X from the camp's own database, so a phone can't
+// make up an alert, then notifies everyone in that camp who asked. Each camp is kept separate.
+import { DurableObject } from 'cloudflare:workers';
+import { makeKeys, send, isPushHost } from './push.js';
+const MIN = 6e4, HR = 60 * MIN, CODE = /^[A-HJ-NP-Z2-9]{12}$/, MAX_PHONES = 40;
+
+export default {
+  async fetch(req, env) {
+    const origin = req.headers.get('Origin'), cors = { 'Access-Control-Allow-Origin': env.SITE, 'Access-Control-Allow-Headers': 'content-type', 'Access-Control-Allow-Methods': 'GET, POST', 'Access-Control-Max-Age': '86400', Vary: 'Origin' };
+    const say = (status, body) => Response.json(body, { status, headers: cors });
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
+    const path = new URL(req.url).pathname;
+    if (req.method === 'GET' && path === '/') return say(200, { ok: true, about: 'Stand Check alerts is running. Copy this page’s address.' });
+    if (origin !== env.SITE) return say(403, { error: 'Not allowed' });
+    try {
+      if (req.method === 'GET' && path === '/key') return say(200, { key: await env.HUB.getByName('hub').publicKey() });
+      const m = path.match(/^\/camp\/([A-Z0-9]+)\/(on|off|test|changed)$/);
+      if (req.method !== 'POST' || !m || !CODE.test(m[1])) return say(404, { error: 'Not found' });
+      const text = await req.text(); if (text.length > 4000) return say(413, { error: 'Too big' });
+      let body; try { body = JSON.parse(text); } catch { return say(400, { error: 'Bad request' }); }
+      const [status, out] = await env.CAMP.getByName(m[1])[m[2]](m[1], body);
+      return say(status, out);
+    } catch (e) { console.error(e); return say(503, { error: 'Try again shortly' }); }
+  }
+};
+
+// One shared place for the signing keys and the helper's own sign-in to the camp database.
+export class Hub extends DurableObject {
+  async keys() {
+    let k = await this.ctx.storage.get('keys');
+    if (!k) k = await this.ctx.blockConcurrencyWhile(async () => { let v = await this.ctx.storage.get('keys'); if (!v) await this.ctx.storage.put('keys', v = await makeKeys()); return v; });
+    return k;
+  }
+  async publicKey() { return (await this.keys()).pub; }
+  async token(fresh) {
+    if (this.tok && !fresh && this.tok.until > Date.now()) return this.tok.id;
+    const post = async (url, headers, body) => { const r = await fetch(`${url}?key=${this.env.API_KEY}`, { method: 'POST', headers: { ...headers, Referer: this.env.APP }, body, signal: AbortSignal.timeout(15000) }); return r.ok ? r.json() : null; };
+    const saved = await this.ctx.storage.get('refresh'); let j = null;
+    if (saved) { const r = await post('https://securetoken.googleapis.com/v1/token', { 'content-type': 'application/x-www-form-urlencoded' }, new URLSearchParams({ grant_type: 'refresh_token', refresh_token: saved }).toString()); if (r) j = { idToken: r.id_token, refreshToken: r.refresh_token }; }
+    j ??= await post('https://identitytoolkit.googleapis.com/v1/accounts:signUp', { 'content-type': 'application/json' }, '{"returnSecureToken":true}');
+    if (!j?.idToken) throw new Error('Could not sign in to the camp database');
+    if (j.refreshToken !== saved) await this.ctx.storage.put('refresh', j.refreshToken);
+    this.tok = { id: j.idToken, until: Date.now() + 50 * MIN }; return this.tok.id;
+  }
+}
+
+const plain = f => Object.fromEntries(Object.entries(f || {}).map(([k, v]) => [k, 'integerValue' in v ? +v.integerValue : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue : 'nullValue' in v ? null : v.stringValue ?? null]));
+
+export class Camp extends DurableObject {
+  hub() { return this.env.HUB.getByName('hub'); }
+  // Returns the record, or null if there isn't one. Throws if the database can't be reached.
+  async read(path) {
+    for (let i = 0; i < 2; i++) {
+      const r = await fetch(`https://firestore.googleapis.com/v1/projects/${this.env.PROJECT}/databases/(default)/documents/camps/${path}`, { headers: { Authorization: 'Bearer ' + await this.hub().token(i > 0) }, signal: AbortSignal.timeout(15000) });
+      if (r.ok) return plain((await r.json()).fields); await r.body?.cancel();
+      if (r.status === 404) return null;
+      if (r.status !== 401) throw new Error('Database answered ' + r.status);
+    }
+    throw new Error('Database sign-in failed');
+  }
+  phones = async () => await this.ctx.storage.get('phones') || [];
+  watching = async () => await this.ctx.storage.get('watching') || {};
+
+  async on(camp, b) {
+    const s = b?.sub, p = b?.prefs || {};
+    if (!isPushHost(s?.endpoint) || !/^[\w-]{80,100}$/.test(s?.keys?.p256dh || '') || !/^[\w-]{16,40}$/.test(s?.keys?.auth || '') || s.endpoint.length > 1500) return [400, { error: 'This phone’s alert address isn’t one we can use' }];
+    const info = await this.read(camp); if (!info) return [404, { error: 'No such camp' }];
+    await this.ctx.storage.put('name', info.name || 'Camp');
+    const list = (await this.phones()).filter(x => x.endpoint !== s.endpoint && x.endpoint !== b.was);
+    if (list.length >= MAX_PHONES) return [409, { error: `This camp already has ${MAX_PHONES} phones getting alerts` }];
+    list.push({ endpoint: s.endpoint, p256dh: s.keys.p256dh, auth: s.keys.auth, member: String(b.member || '').slice(0, 40), in: !!p.in, out: !!p.out, late: !!p.late });
+    await this.ctx.storage.put('phones', list); return [200, { ok: true }];
+  }
+  async off(camp, b) { await this.ctx.storage.put('phones', (await this.phones()).filter(x => x.endpoint !== b?.endpoint)); return [200, { ok: true }]; }
+  async test(camp, b) {
+    const me = (await this.phones()).find(x => x.endpoint === b?.endpoint); if (!me) return [404, { error: 'Alerts aren’t on for this phone' }];
+    if (Date.now() - (this.tested || 0) < 3000) return [429, { error: 'Wait a few seconds and try again' }]; this.tested = Date.now();
+    const n = await this.tell(camp, [me], () => ({ title: 'Alerts are working', body: `You’ll hear from ${this.campName} on this phone.`, tag: 'test' }));
+    return n ? [200, { ok: true }] : [502, { error: 'The phone company’s alert service turned it down. Turn alerts off and on again.' }];
+  }
+
+  async changed(camp, b) {
+    const id = String(b?.checkin || ''); if (!/^[A-Z0-9]{8,24}$/.test(id)) return [400, { error: 'Bad request' }];
+    const c = await this.read(`${camp}/checkins/${id}`); if (!c) return [404, { error: 'No such check-in' }];
+    await this.ctx.storage.put('camp', camp); // The late timer needs it later.
+    const w = await this.watching(), was = w[id] || {}, now = Date.now();
+    if (Math.max(c.inAt || 0, c.outAt || 0) < now - 12 * HR && !was.told) return [200, { ok: true, old: true }];
+    // Note it before sending, so two phones reporting the same thing send one alert.
+    if (c.outAt) {
+      if (was.out) return [200, { ok: true }];
+      w[id] = { ...was, told: true, out: true, at: now }; await this.save(w);
+      await this.tell(camp, (await this.phones()).filter(x => x.member !== c.outBy && (x.out || (was.late && x.late))), x => x.member === c.memberId
+        ? { title: 'You’re checked out', body: `${this.campName}: someone checked you out at ${this.clock(c.outAt)}.`, tag: id } : { title: `${c.name} checked out`, body: `${this.campName}: out of the woods at ${this.clock(c.outAt)}.`, tag: id });
+    } else {
+      const first = !was.told; w[id] = { ...was, told: true, due: c.dueAt, last: { memberId: c.memberId, name: c.name, place: c.place, dueAt: c.dueAt }, late: was.late && was.due === c.dueAt, tries: 0, at: now }; await this.save(w);
+      if (first) await this.tell(camp, (await this.phones()).filter(x => x.in && x.member !== c.by), x => x.member === c.memberId
+        ? { title: 'You’re checked in', body: `${this.campName}: ${c.place}, out by ${this.clock(c.dueAt)}.`, tag: id } : { title: `${c.name} checked in`, body: `${this.campName}: ${c.place}, out by ${this.clock(c.dueAt)}.${c.note ? ' ' + c.note : ''}`, tag: id });
+    }
+    return [200, { ok: true }];
+  }
+
+  // Runs when someone's grace time is up.
+  async alarm() {
+    const camp = await this.ctx.storage.get('camp'), w = await this.watching(), now = Date.now(), grace = this.env.LATE_MINUTES * MIN;
+    for (const [id, x] of Object.entries(w)) {
+      if (x.out || x.late || !x.due || x.due + grace > now) continue;
+      let c; try { c = await this.read(`${camp}/checkins/${id}`); } catch (e) { // Can't check: try again shortly, then warn anyway.
+        console.error(e); x.tries = (x.tries || 0) + 1; if (x.tries < 4) { x.retry = now + 2 * MIN; continue; } c = x.last; }
+      if (!c || c.outAt) { x.out = true; continue; }
+      if (c.dueAt !== x.due) { x.due = c.dueAt; x.tries = 0; if (x.due + grace > now) continue; }
+      x.late = true; await this.ctx.storage.put('watching', w);
+      await this.tell(camp, (await this.phones()).filter(p => p.late), p => p.member === c.memberId
+        ? { title: 'Are you out of the woods?', body: `You were due out at ${this.clock(c.dueAt)}. Check out, or add an hour if you’re staying.`, tag: id, stay: true }
+        : { title: `${c.name} is late`, body: `${this.campName}: due out of ${c.place} by ${this.clock(c.dueAt)} and hasn’t checked out. Call, then go check.`, tag: id, stay: true });
+    }
+    await this.save(w);
+  }
+  async save(w) {
+    const now = Date.now(), grace = this.env.LATE_MINUTES * MIN; for (const id in w) if (now - (w[id].at || 0) > 48 * HR) delete w[id];
+    await this.ctx.storage.put('watching', w);
+    const next = Object.values(w).filter(x => !x.out && !x.late && x.due).map(x => Math.max(x.due + grace, x.retry || 0, now + 1000));
+    if (next.length) await this.ctx.storage.setAlarm(Math.min(...next)); else await this.ctx.storage.deleteAlarm();
+  }
+  clock(t) { return new Date(t).toLocaleTimeString('en-US', { timeZone: this.env.TIMEZONE, hour: 'numeric', minute: '2-digit' }); }
+
+  async tell(camp, who, words) {
+    this.campName = await this.ctx.storage.get('name') || 'Camp'; if (!who.length) return 0;
+    const keys = await this.hub().keys(), gone = []; let ok = 0;
+    await Promise.all(who.map(async p => {
+      try { const s = await send(p, { ...words(p), camp }, keys, this.env.APP); if (s >= 200 && s < 300) ok++; else { console.warn('push answered', s); if (s === 404 || s === 410) gone.push(p.endpoint); } } catch (e) { console.warn('push failed', String(e)); }
+    }));
+    if (gone.length) await this.ctx.storage.put('phones', (await this.phones()).filter(x => !gone.includes(x.endpoint)));
+    return ok;
+  }
+}
