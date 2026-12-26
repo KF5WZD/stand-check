@@ -222,7 +222,7 @@ const flip = r => r.map(([x, y]) => [y, x]);
 const iconOfPin = t => t === undefined ? '' : iconOf(t); // Check-ins away from a stand have no type.
 const standIcon = (icon, name, cls) => L.divIcon({ className: '', iconSize: null, html: `<div class="stand ${cls}">${icon ? `<span class="ico">${icon}</span>` : '<i></i>'}<span class="tagname">${esc(name)}</span></div>` });
 function drawMap() {
-  gLand.clearLayers(); gPts.clearLayers(); if (S.wind != null) drawWind();
+  gLand.clearLayers(); gPts.clearLayers(); crowd(); if (S.wind != null) drawWind();
   if (S.land.length) {
     // Shade everything that isn't ours.
     const all = S.land.flatMap(l => polys(l.geom));
@@ -276,8 +276,15 @@ async function saveKml() {
   if (/iP(hone|ad|od)|Android/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) { try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; } }
   const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
 }
-const crowd = () => map.getContainer().classList.toggle('far', map.getZoom() < 15); // Names would overlap this far out.
-map.on('zoomend', crowd); crowd();
+// Pins shrink as you zoom out. Once the whole property is in view, everything but checked-in hunters is a dot.
+function crowd() {
+  const el = map.getContainer(), z = map.getZoom(), b = campBounds();
+  const whole = Math.max(14, Math.min(17, b ? map.getBoundsZoom([[b.s, b.w], [b.n, b.e]], false, L.point(80, 80)) : 14)), up = z - whole;
+  const k = z >= 19 || up >= 3 ? 1 : up === 2 ? .82 : .64;
+  el.style.setProperty('--k', k); el.style.setProperty('--kh', Math.max(up < 0 ? .7 : .8, k));
+  el.classList.toggle('dots', up <= 0); el.classList.toggle('named', up >= 2 || z >= 18);
+}
+map.on('zoomend resize', crowd); crowd();
 map.on('zoomend', () => { if (S.mode !== 'stand') drawMapUi(); });
 document.addEventListener('visibilitychange', () => { if (S.wind != null) drawWind(); });
 map.on('click', async e => {

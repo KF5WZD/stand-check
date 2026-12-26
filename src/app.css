@@ -98,9 +98,19 @@ section>h2{font-size:21px;margin-bottom:10px}
 .ico.busy{background:var(--blaze);color:var(--on-blaze)}
 .rows .grow{flex:1;min-width:0}
 .inl{display:flex;align-items:center;gap:10px}.inl .ico{width:34px;height:34px}.inl .ico svg{width:26px;height:26px}
-.stand:has(.ico){transform:translate(-18px,-50%)}
-.stand .ico{width:36px;height:36px;border:2px solid #fff;background:#24382E;box-shadow:0 1px 5px rgba(0,0,0,.6);text-shadow:none}
-.stand .ico svg{width:27px;height:27px}
+.stand{--s:var(--k,1)}
+.stand.busy{--s:var(--kh,1)}
+.stand.draft{--s:1}
+.stand:has(.ico){transform:translate(calc(-18px*var(--s)),-50%)}
+.stand .ico{width:calc(36px*var(--s));height:calc(36px*var(--s));border-radius:calc(8px*var(--s));border:2px solid #fff;background:#24382E;box-shadow:0 1px 5px rgba(0,0,0,.6);text-shadow:none}
+.stand .ico svg{width:calc(27px*var(--s));height:calc(27px*var(--s))}
+.leaflet-container:not(.named) .stand:not(.busy):not(.draft) .tagname{display:none}
+.dots .stand:not(.busy):not(.draft){transform:translate(-14px,-50%)}
+.dots .stand:not(.busy):not(.draft) .ico{width:12px;height:12px;margin:8px;border-radius:50%;border-width:1.5px}
+.dots .stand:not(.busy):not(.draft) .ico svg{display:none}
+.dots .stand:not(.busy):not(.draft):not(.feeder):not(.camera) .ico{background:#3FBF68}
+.stand.busy .tagname{font-size:calc(15px*max(.87,var(--s)))}
+@media (prefers-reduced-motion:no-preference){.stand .ico,.stand .ico svg{transition:width .15s,height .15s}}
 .stand.busy{color:#1F0E03;text-shadow:none}
 .stand.busy i,.stand.busy .ico{background:#FF6A13;color:#1F0E03}
 .stand.busy .tagname{background:#FF6A13;padding:1px 8px;border-radius:3px}
@@ -110,7 +120,6 @@ section>h2{font-size:21px;margin-bottom:10px}
 .stand.draft.feeder .ico{color:#7B3FB5;border-color:#7B3FB5}
 .stand.draft.camera .ico{color:#D1206F;border-color:#D1206F}
 .stand.draft.sel .ico{box-shadow:0 0 0 4px #FFD640,0 1px 6px #000}
-.far .stand:not(.busy):not(.draft) .tagname{display:none}
 .types{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 .types button{display:flex;align-items:center;gap:6px;padding:5px 7px;min-height:46px;border:2px solid var(--line);border-radius:5px;background:transparent;font-size:14px;font-weight:600}
 .types svg{width:30px;height:30px;flex:none}
