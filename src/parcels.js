@@ -19,7 +19,12 @@ export function parcelTile(z, x, y) {
   return SERVICE + '/export?' + new URLSearchParams({ f: 'image', format: 'png32', transparent: 'true', size: '512,512', dpi: '96',
     bboxSR: '3857', imageSR: '3857', bbox: [x * s - HALF, HALF - (y + 1) * s, (x + 1) * s - HALF, HALF - y * s].join(','), dynamicLayers: style });
 }
-export const baseTile = (kind, z, x, y) => `${USGS}${kind === 'topo' ? 'USGSTopo' : 'USGSImageryOnly'}/MapServer/tile/${z}/${y}/${x}`;
+export const baseTile = (kind, z, x, y) => kind === 'street' ? `https://tile.openstreetmap.org/${z}/${x}/${y}.png`
+  : `${USGS}${kind === 'topo' ? 'USGSTopo' : 'USGSImageryOnly'}/MapServer/tile/${z}/${y}/${x}`;
+// 2025 statewide photos at 30 cm a pixel, for close zoom where the USGS photos turn blurry.
+const boxOf = (z, x, y) => { const s = 2 * HALF / 2 ** z; return [x * s - HALF, HALF - (y + 1) * s, (x + 1) * s - HALF, HALF - y * s].join(','); };
+export const sharpTile = (z, x, y) => 'https://gis.mississippi.edu/server/rest/services/Raster/MS_NAIP_2025_Cache/MapServer/export?'
+  + new URLSearchParams({ f: 'image', format: 'jpg', size: '512,512', bboxSR: '3857', imageSR: '3857', bbox: boxOf(z, x, y) });
 
 async function query(layer, params) {
   const r = await fetch(`${SERVICE}/${layer}/query?` + new URLSearchParams(params), { signal: AbortSignal.timeout(40000) });

@@ -1,7 +1,8 @@
 import L from 'leaflet';
 import { landCheck, bounds, geomPoints, polys, pad, tilesIn, sunset } from './geo.js';
-import { YEAR, COUNTIES, parcelTile, baseTile, parcelsAt, parcelsByOwner, parcelById } from './parcels.js';
+import { YEAR, COUNTIES, parcelTile, baseTile, sharpTile, parcelsAt, parcelsByOwner, parcelById } from './parcels.js';
 import { makeStore } from './store.js';
+import { forecast, ahead, sun, moon, moonTimes, nextPhase, moonIcon, windArrow, compass, spoken, cone, streaks } from './weather.js';
 import { TYPES, iconOf, labelOf, autoName, groupOf, wordFor, tally } from './stands.js';
 
 const $ = s => document.querySelector(s);
@@ -112,7 +113,7 @@ function draw() {
   const wide = innerWidth >= 900, p = $('#panel');
   p.hidden = S.tab === 'map' && !wide;
   const view = S.tab === 'map' ? 'board' : S.tab;
-  const html = { board: boardView, stands: standsView, log: logView, camp: campView }[view]();
+  const html = { board: boardView, stands: standsView, weather: weatherView, log: logView, camp: campView }[view]();
   // Redraw only when something changed, so a refresh never swaps a button out from under a finger.
   if (html !== p.shown) { const y = p.shownView === view ? p.scrollTop : 0; p.innerHTML = p.shown = html; p.shownView = view; p.scrollTop = y; }
 }
@@ -136,6 +137,40 @@ function boardView() {
   return `<div class="sticky">${mine ? `<button class="btn main big" data-act="out">Check out, I’m out of the woods</button>` : `<button class="btn go big" data-act="in">Check in to hunt</button>`}</div>${camps.filter(c => c.in && c.id !== campId).map(c => `<p class="note"><b>You’re still checked in at ${esc(c.name || 'another camp')}.</b><br><button class="btn" style="margin-top:8px" data-act="switch" data-id="${c.id}">Open that camp</button></p>`).join('')}${signalNote()}
    <section><h2>In the woods</h2>${out.length ? `<ul class="tags">${out.sort((a, b) => a.dueAt - b.dueAt).map(tag).join('')}</ul>` : '<p class="empty">Nobody is checked in.</p>'}</section>
    ${home.length ? `<section><h2>Out of the woods</h2><ul class="tags home">${home.map(m => { const l = last(m.id); return `<li class="tag"><p class="name">${esc(m.name)}</p>${l && sameDay(l.outAt, now) ? `<small>Out at ${clock(l.outAt)}</small>` : ''}</li>`; }).join('')}</ul></section>` : ''}`;
+}
+/* ---------- weather ---------- */
+let wx, wxState = '', wxCamp;
+const wxNow = () => { if (wxCamp !== campId) { wxCamp = campId; wx = null; try { wx = JSON.parse(ls.get('wx-' + campId)); } catch {} } return wx; };
+function campSpot() { const b = campBounds(); if (b) return { lat: (b.n + b.s) / 2, lng: (b.e + b.w) / 2 }; const c = map.getCenter(); return map.getZoom() >= 10 ? { lat: c.lat, lng: c.lng } : null; }
+async function loadWx(force) {
+  const at = campSpot(), old = wxNow(); if (!at || wxState === 'load' || (!force && old && Date.now() - old.at < 45 * MIN)) return;
+  if (!navigator.onLine) { wxState = 'off'; return; }
+  const id = campId; wxState = 'load'; draw(); if (S.wind != null) drawMapUi();
+  try { const f = await forecast(at.lat, at.lng); wxState = ''; if (id === campId) { wx = f; ls.set('wx-' + id, JSON.stringify(f)); } } catch (e) { console.warn(e); wxState = 'fail'; }
+  draw(); if (S.wind != null) { drawMapUi(); drawWind(); }
+}
+const windLine = h => h.wind < 1 || h.dir == null ? (h.wind < 1 ? 'Calm' : `Wind ${h.wind} mph, shifting`) : `From the ${spoken(h.dir)}, ${h.wind} mph`;
+const scentLine = h => h.wind < 1 ? 'Your scent will hang around you.' : h.dir == null ? 'The direction keeps changing.' : `Your scent blows ${spoken(h.dir + 180)}.${h.wind < 4 ? ' Light wind can swirl.' : ''}`;
+const hourOf = t => new Date(t).toLocaleTimeString([], { hour: 'numeric' });
+function weatherView() {
+  const at = campSpot(), f = wxNow(), hrs = ahead(f), now = hrs[0], d = new Date(), spot = at || { lat: 32.75, lng: -89.7 };
+  const st = sun(d, spot.lat, spot.lng), mt = moonTimes(d, spot.lat, spot.lng), m = moon(d), day = x => x.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
+  const warn = (f?.alerts || []).filter(a => !a.ends || a.ends > Date.now());
+  const status = wxState === 'load' ? 'Getting the latest forecast.' : wxState === 'fail' ? 'The Weather Service didn’t answer.' : !navigator.onLine ? 'No signal.' : '';
+  let last = '';
+  return `${warn.map(a => `<p class="note alarm"><b>${esc(a.event)}</b><br>${esc(a.headline || '')}</p>`).join('')}
+  <section><h2>Wind and weather</h2>${!at ? '<p class="empty">Mark your land or add a stand first, so the app knows where to get the forecast for.</p>' : !now ? `<p class="empty">${status || 'No forecast yet.'} ${wxState === 'load' ? '' : 'The forecast needs signal.'}</p>` : `
+   <div class="wxnow"><div class="dial">${now.dir == null || now.wind < 1 ? '' : windArrow(now.dir, 58)}</div><div><p class="name">${windLine(now)}</p><p>${now.gust > now.wind ? `Gusts to ${now.gust} mph. ` : ''}${scentLine(now)}</p></div></div>
+   <p class="wxtxt"><b>${now.temp}°F</b>, ${esc((now.text || '').toLowerCase())}, ${now.rain}% chance of rain</p>
+   <div class="strip" tabindex="0" aria-label="Hour by hour">${hrs.slice(0, 48).map(h => { const dn = new Date(h.t).toLocaleDateString([], { weekday: 'short' }), nd = dn !== last; last = dn;
+     return `<div class="hr"><b>${nd ? dn : '&nbsp;'}</b><span>${hourOf(h.t)}</span>${h.dir == null || h.wind < 1 ? '<i class="arrow"></i>' : windArrow(h.dir)}<b>${h.wind < 1 ? 'Calm' : (h.dir == null ? 'Var ' : compass(h.dir) + ' ') + h.wind}</b><small>${h.gust > h.wind ? 'gust ' + h.gust : '&nbsp;'}</small><span>${h.temp}°</span><small>${h.rain}% rain</small></div>`; }).join('')}</div>
+   <div class="pair" style="margin-top:12px"><button class="btn main" data-act="windmap">See the wind on the map</button><button class="btn" data-act="wxload" ${wxState === 'load' ? 'disabled' : ''}>Update</button></div>
+   <p class="soft" style="margin-top:8px">${status ? status + ' ' : ''}National Weather Service forecast from ${when(f.at)}. Arrows point the way the wind blows. Speeds are in mph.${f.checked ? '' : ' Storm warnings couldn’t be checked.'}</p>`}
+   ${at && !now && wxState !== 'load' ? '<button class="btn main" style="margin-top:12px" data-act="wxload">Get the forecast</button>' : ''}</section>
+  <section><h2>Moon and sun</h2><div class="wxnow">${moonIcon(m)}<div><p class="name">${m.name}</p><p>${Math.round(m.fraction * 100)}% lit${mt.rise ? `. Rises ${clock(mt.rise)}` : ''}${mt.set ? `. Sets ${clock(mt.set)}` : ''}</p></div></div>
+   <p style="margin:10px 0">Sunrise ${clock(st.sunrise)}, sunset ${clock(st.sunset)}</p>
+   <div class="nights">${[0, 1, 2, 3, 4, 5, 6].map(i => { const n = new Date(d.getFullYear(), d.getMonth(), d.getDate() + i, 21), x = moon(n); return `<div>${moonIcon(x)}<b>${i ? n.toLocaleDateString([], { weekday: 'short' }) : 'Tonight'}</b><small>${Math.round(x.fraction * 100)}%</small></div>`; }).join('')}</div>
+   <p>Next full moon ${day(nextPhase(.5))}. Next new moon ${day(nextPhase(0))}.</p><p class="soft">Worked out on your phone, so this part needs no signal.</p></section>`;
 }
 function logView() {
   if (!S.checkins.length) return '<section><h2>Log</h2><p class="empty">Each check-in and check-out will be listed here.</p></section>';
@@ -162,31 +197,36 @@ function campView() {
   <section><h2>Our land</h2>${S.land.length ? `<p style="margin-bottom:8px">${S.land.length} ${S.land.length === 1 ? 'property' : 'properties'}, ${Math.round(total)} acres</p><ul class="rows">${S.land.map(l => row(esc(l.owner), `${acres(l.acres)}, ${esc(l.county)}`, `<button class="btn" data-act="showland" data-id="${l.id}">Show</button>`)).join('')}</ul>` : '<p class="empty" style="margin-bottom:12px">Mark the land you’re allowed to hunt. The app then warns anyone who’s off it.</p>'}
    <div class="pair"><button class="btn main" data-act="find">Find land by owner</button><button class="btn" data-act="gomap">Pick it on the map</button></div></section>
   <section><h2>Map without signal</h2><p style="margin-bottom:10px">${saved ? `Saved on this phone ${new Date(saved.at).toLocaleDateString()}.` : 'Do this on Wi-Fi before you leave the house. Each phone saves its own copy.'}</p><button class="btn ${saved ? '' : 'main'}" data-act="save" ${S.land.length || S.stands.length ? '' : 'disabled'}>${saved ? 'Save it again' : 'Save our land to this phone'}</button>${S.land.length || S.stands.length ? '' : '<p class="soft">Add your land first.</p>'}</section>
+  <section><h2>Google Earth</h2><p style="margin-bottom:10px">Save your land, stands, feeders and cameras as a file you can open in Google Earth. Anyone you send it to can see where they all are.</p><button class="btn" data-act="kml" ${S.land.length || S.stands.length ? '' : 'disabled'}>Save a Google Earth file</button></section>
   <section><h2>People</h2><ul class="rows">${S.members.map(m => row(esc(m.name) + (m.id === me ? ' (you)' : ''), esc(m.phone), `<button class="btn" data-act="person" data-id="${m.id}">Edit</button>`)).join('')}</ul><button class="btn" data-act="person">Add someone without a phone</button></section>
   <section><h2>About the property lines</h2><p>Lines come from Mississippi’s ${YEAR} statewide parcel map, built from county tax maps. They can be out of date or off by many yards, and they are not a survey. Go by the posted lines, and ask the landowner when it’s close.</p><p style="margin-top:8px">This app stores a location only when someone checks in or adds a stand. It never follows you.</p></section>
   <button class="btn bad" data-act="leave">Remove this camp from this phone</button>`;
 }
-function setTab(t) { S.tab = t; draw(); drawMapUi(); if (t === 'map') setTimeout(() => map.invalidateSize(), 0); }
+function setTab(t) { S.tab = t; if (t === 'weather') loadWx(); draw(); drawMapUi(); if (S.wind != null) setTimeout(drawWind, 60); if (t === 'map') setTimeout(() => map.invalidateSize(), 0); }
 
 /* ---------- map ---------- */
 const map = L.map('map', { zoomControl: false, center: [32.75, -89.7], zoom: 7, minZoom: 6, maxZoom: 19, attributionControl: true });
-map.attributionControl.setPrefix('').addAttribution(`Lines: MDEQ, MARIS, county tax offices (${YEAR}). Map: USGS`);
+map.attributionControl.setPrefix('').addAttribution(`Lines: MDEQ, MARIS, county tax offices (${YEAR})`);
 const Tiles = L.TileLayer.extend({ getTileUrl(c) { return this.options.make(this._getZoomForUrl(), c.x, c.y); } });
-const base = kind => new Tiles('', { make: (z, x, y) => baseTile(kind, z, x, y), maxNativeZoom: 16, maxZoom: 19, crossOrigin: 'anonymous' });
-const bases = { photo: base('photo'), topo: base('topo') };
-let kind = ls.get('base') || 'photo'; bases[kind].addTo(map);
+const base = (kind, native, attribution) => new Tiles('', { make: (z, x, y) => baseTile(kind, z, x, y), maxNativeZoom: native, maxZoom: 19, crossOrigin: 'anonymous', attribution });
+const MAPS = { photo: 'Aerial', street: 'Street', topo: 'Topo' };
+const bases = { street: base('street', 19, '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>'), topo: base('topo', 16, 'Map: USGS'),
+  photo: L.layerGroup([base('photo', 16, 'Photos: USGS, USDA 2025'), new Tiles('', { make: sharpTile, minZoom: 17, maxNativeZoom: 18, maxZoom: 19, crossOrigin: 'anonymous', zIndex: 2, updateWhenIdle: true, keepBuffer: 1 })]) };
+let kind = MAPS[ls.get('base')] ? ls.get('base') : 'photo'; bases[kind].addTo(map);
 const lines = new Tiles('', { make: parcelTile, minZoom: 13, maxNativeZoom: 17, maxZoom: 19, crossOrigin: 'anonymous', zIndex: 5, updateWhenIdle: true, keepBuffer: 1 }).addTo(map);
 let lineFail = 0; lines.on('tileerror', () => { if (navigator.onLine && Date.now() - lineFail > 3e4) { lineFail = Date.now(); toast('Some property lines didn’t load. Don’t rely on gaps in the lines.'); } });
 const gDraft = L.layerGroup().addTo(map), gLand = L.layerGroup().addTo(map), gPts = L.layerGroup().addTo(map), gSel = L.layerGroup().addTo(map), gMe = L.layerGroup().addTo(map);
+const inkLines = () => { const pale = kind !== 'photo'; lines.getContainer()?.classList.toggle('dark', pale); map.getContainer().classList.toggle('pale', pale); }; inkLines(); // Yellow lines vanish on a pale map.
+const gWind = L.layerGroup().addTo(map); let blow;
 const flip = r => r.map(([x, y]) => [y, x]);
 const iconOfPin = t => t === undefined ? '' : iconOf(t); // Check-ins away from a stand have no type.
 const standIcon = (icon, name, cls) => L.divIcon({ className: '', iconSize: null, html: `<div class="stand ${cls}">${icon ? `<span class="ico">${icon}</span>` : '<i></i>'}<span class="tagname">${esc(name)}</span></div>` });
 function drawMap() {
-  gLand.clearLayers(); gPts.clearLayers();
+  gLand.clearLayers(); gPts.clearLayers(); if (S.wind != null) drawWind();
   if (S.land.length) {
     // Shade everything that isn't ours.
     const all = S.land.flatMap(l => polys(l.geom));
-    L.polygon([[[20, -110], [20, -70], [45, -70], [45, -110]], ...all.map(p => flip(p[0]))], { stroke: false, fillColor: '#07100B', fillOpacity: .45, interactive: false }).addTo(gLand);
+    L.polygon([[[20, -110], [20, -70], [45, -70], [45, -110]], ...all.map(p => flip(p[0]))], { stroke: false, fillColor: '#07100B', fillOpacity: 1, className: 'shade', interactive: false }).addTo(gLand);
     for (const p of all) { L.polygon(p.map(flip), { color: '#07222B', weight: 7, fill: false, interactive: false }).addTo(gLand); L.polygon(p.map(flip), { color: '#45D3FF', weight: 3.5, fill: false, interactive: false }).addTo(gLand); }
   }
   const out = active();
@@ -202,13 +242,44 @@ function drawMapUi() {
   const ui = $('#mapui'), far = map.getZoom() < 13; $('#cross').hidden = S.mode !== 'checkin';
   if (S.mode === 'stand') return drawPlacing();
   if (S.mode) { ui.innerHTML = `<div id="where"><b>Where will you be?</b>Move the map until the spot is in the circle.</div><div class="mapbtns"><button class="btn go" data-act="usespot">Use this spot</button><button class="btn" data-act="gps">Go to where I am</button><button class="btn" data-act="cancelspot">Cancel</button></div>`; return; }
-  const v = S.fix && verdict(S.fix);
-  ui.innerHTML = `${v ? `<div id="where" class="${v.state}" role="status"><b>${v.title}</b>${v.text}</div>` : S.watch ? '<div id="where" role="status"><b>Finding where you are</b>This needs open sky and can take a minute.</div>' : `<div id="where"><b>${far ? 'Zoom in to see property lines' : 'Tap a property to see whose it is'}</b>${far ? 'They show once you’re a few miles across.' : 'Or check which side of the line you’re on.'}</div>`}
-  <div class="mapbtns"><button class="btn go" data-act="gps">${S.watch ? 'Stop showing me' : 'Am I on our land?'}</button><button class="btn" data-act="base">${kind === 'photo' ? 'Topo map' : 'Aerial photo'}</button>${S.land.length ? '<button class="btn" data-act="fitland">Our land</button>' : ''}</div>`;
+  const v = S.fix && verdict(S.fix), hrs = S.wind != null ? ahead(wxNow()) : [], c = map.getCenter();
+  ui.innerHTML = `<div class="top">${v ? `<div id="where" class="${v.state}" role="status"><b>${v.title}</b>${v.text}</div>` : S.watch ? '<div id="where" role="status"><b>Finding where you are</b>This needs open sky and can take a minute.</div>' : S.wind != null ? '' : `<div id="where"><b>${far ? 'Zoom in to see property lines' : 'Tap a property to see whose it is'}</b>${far ? 'They show once you’re a few miles across.' : 'Or check which side of the line you’re on.'}</div>`}
+   ${S.wind == null ? '' : `<div class="windbox"><div id="windtxt">${windText()}</div>${hrs.length > 1 ? `<input type="range" id="windhr" min="0" max="${Math.min(47, hrs.length - 1)}" value="${S.wind}" aria-label="Hour">` : ''}</div>`}</div>
+  <div class="mapfoot"><div class="mapbtns"><button class="btn go" data-act="gps">${S.watch ? 'Stop showing me' : 'Am I on our land?'}</button><button class="btn" data-act="wind" aria-pressed="${S.wind != null}">Wind</button>${S.land.length ? '<button class="btn" data-act="fitland">Our land</button>' : ''}</div>
+   <div class="mapbtns"><div class="seg" role="group" aria-label="Map type">${Object.entries(MAPS).map(([k, n]) => `<button data-act="base" data-t="${k}" aria-pressed="${k === kind}">${n}</button>`).join('')}</div><button class="btn" data-act="earth">Google Earth</button></div></div>`;
+}
+const windHour = () => { const h = ahead(wxNow()); return h[Math.min(S.wind ?? 0, h.length - 1)]; };
+function windText() {
+  const h = windHour(); if (!h) return `<b>${wxState === 'load' ? 'Getting the wind forecast' : 'No wind forecast'}</b>${wxState === 'load' ? '' : campSpot() ? 'It needs signal. Try again when you’re connected.' : 'Mark your land or add a stand first.'}`;
+  return `<b>${S.wind ? when(h.t) : 'Now'}: ${windLine(h)}</b>${h.gust > h.wind ? `Gusts to ${h.gust}. ` : ''}${scentLine(h)}`;
+}
+function drawWind() {
+  gWind.clearLayers(); const h = S.wind != null && windHour(); blow ??= streaks($('#blow'));
+  if (!h || h.dir == null || h.wind < 1 || document.hidden || (S.tab !== 'map' && innerWidth < 900)) return blow.stop();
+  const spots = [...S.stands.filter(s => groupOf(s) === 'stand'), ...active().filter(c => c.lat != null && !c.standId)];
+  for (const s of spots) L.polygon(cone(s.lat, s.lng, h.dir, h.wind), { color: '#fff', weight: 1.5, dashArray: '5 5', fillColor: '#fff', fillOpacity: .32, interactive: false }).addTo(gWind);
+  blow.set(h.dir, h.wind);
+}
+document.addEventListener('input', e => { if (e.target.id === 'windhr') { S.wind = +e.target.value; $('#windtxt').innerHTML = windText(); drawWind(); } });
+// Google Earth can't run inside another app, so open it at this spot instead.
+const earthUrl = (lat, lng, m) => `https://earth.google.com/web/@${lat.toFixed(6)},${lng.toFixed(6)},60a,${Math.round(m)}d,35y,0h,45t,0r`;
+function kmlFile() {
+  const c = p => p.map(([x, y]) => `${x},${y},0`).join(' '), ring = (t, r) => `<${t}><LinearRing><coordinates>${c(r)}</coordinates></LinearRing></${t}>`;
+  const col = { stand: 'ff2e3824', feeder: 'ffb53f7b', camera: 'ff6f20d1' }; // aabbggrr
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${esc(S.camp.name || 'Stand Check')}</name>
+<Style id="land"><LineStyle><color>ffffd345</color><width>3</width></LineStyle><PolyStyle><fill>0</fill></PolyStyle></Style>${Object.entries(col).map(([k, v]) => `<Style id="${k}"><IconStyle><color>${v}</color><scale>1.1</scale><Icon><href>http://maps.google.com/mapfiles/kml/paddle/wht-blank.png</href></Icon></IconStyle></Style>`).join('')}
+<Folder><name>Our land</name>${S.land.map(l => `<Placemark><name>${esc(l.owner)}</name><styleUrl>#land</styleUrl><MultiGeometry>${polys(l.geom).map(p => `<Polygon>${ring('outerBoundaryIs', p[0])}${p.slice(1).map(r => ring('innerBoundaryIs', r)).join('')}</Polygon>`).join('')}</MultiGeometry></Placemark>`).join('')}</Folder>
+<Folder><name>Stands, feeders and cameras</name>${S.stands.map(s => `<Placemark><name>${esc(s.name)}</name><description>${labelOf(s.type)}</description><styleUrl>#${groupOf(s)}</styleUrl><Point><coordinates>${s.lng},${s.lat},0</coordinates></Point></Placemark>`).join('')}</Folder></Document></kml>`;
+}
+async function saveKml() {
+  const name = (S.camp.name || 'camp').replace(/[^\w -]/g, '').trim() || 'camp', type = 'application/vnd.google-earth.kml+xml', file = new File([kmlFile()], `${name}.kml`, { type });
+  if (/iP(hone|ad|od)|Android/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) { try { return await navigator.share({ files: [file] }); } catch (e) { if (e.name === 'AbortError') return; } }
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(file), download: file.name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4);
 }
 const crowd = () => map.getContainer().classList.toggle('far', map.getZoom() < 15); // Names would overlap this far out.
 map.on('zoomend', crowd); crowd();
 map.on('zoomend', () => { if (S.mode !== 'stand') drawMapUi(); });
+document.addEventListener('visibilitychange', () => { if (S.wind != null) drawWind(); });
 map.on('click', async e => {
   if (S.mode === 'stand') return tapDrop(e.latlng);
   if (S.mode || !campId) return;
@@ -293,7 +364,7 @@ function checkOut(memberId) { S.checkins.filter(c => c.memberId === memberId && 
 /* ---------- stands, people, offline ---------- */
 const typePicker = (cur, act) => `<div class="types" role="group" aria-label="What to place">${Object.entries(TYPES).map(([k, t]) => `<button type="button" data-act="${act}" data-t="${k}" data-g="${groupOf({ type: k })}" aria-pressed="${k === cur}" aria-label="${t.label}">${t.icon}<span>${t.short}</span></button>`).join('')}</div>`;
 function standSheet(id) { const s = S.stands.find(s => s.id === id), v = verdict(s, 'It’s'); S.editType = s.type || null; map.setView([s.lat, s.lng], Math.max(15, map.getZoom()));
-  openSheet(s.name, `<form data-form="stand" data-id="${id}"><p class="verdict ${v.state}">${v.title}<br><span style="font-weight:400">${v.text}</span></p>${field('Name', 'name', `value="${esc(s.name)}" maxlength="40" required`)}<div><p style="font-weight:600;margin-bottom:6px">What is it?</p>${typePicker(s.type, 'etype')}</div><button class="btn go big">Save changes</button><button type="button" class="btn" data-act="movestand" data-id="${id}">Move it on the map</button><a class="btn" target="_blank" rel="noopener" href="https://maps.google.com/?q=${s.lat},${s.lng}">Open in Google Maps</a><button type="button" class="btn bad" data-act="dropstand" data-id="${id}">Remove this ${wordFor(s)}</button><button type="button" class="btn" data-act="close">Close</button></form>`); }
+  openSheet(s.name, `<form data-form="stand" data-id="${id}"><p class="verdict ${v.state}">${v.title}<br><span style="font-weight:400">${v.text}</span></p>${field('Name', 'name', `value="${esc(s.name)}" maxlength="40" required`)}<div><p style="font-weight:600;margin-bottom:6px">What is it?</p>${typePicker(s.type, 'etype')}</div><button class="btn go big">Save changes</button><button type="button" class="btn" data-act="movestand" data-id="${id}">Move it on the map</button><a class="btn" target="_blank" rel="noopener" href="https://maps.google.com/?q=${s.lat},${s.lng}">Open in Google Maps</a><a class="btn" target="_blank" rel="noopener" href="${earthUrl(s.lat, s.lng, 500)}">Open in Google Earth</a><button type="button" class="btn bad" data-act="dropstand" data-id="${id}">Remove this ${wordFor(s)}</button><button type="button" class="btn" data-act="close">Close</button></form>`); }
 
 /* ---------- placing stands: drop as many as you like, then save them all ---------- */
 let P = [], sel = -1, kindOf = 'elevated'; // P: stands dropped but not saved. Kept on the phone in case the app closes.
@@ -340,8 +411,8 @@ function leavePlacing(tab) {
 function personSheet(id) { const m = member(id); openSheet(m ? m.name : 'Add someone', `<form data-form="person" data-id="${id || ''}">${m ? '' : '<p>For kids or anyone without the app. You can check them in and out from your phone.</p>'}${field('Name', 'name', `value="${esc(m?.name)}" maxlength="40" required`)}${field('Mobile number (optional)', 'phone', `type="tel" value="${esc(m?.phone)}" maxlength="20"`)}<button class="btn main big">Save</button>${m && id !== me ? `<button type="button" class="btn bad" data-act="dropperson" data-id="${id}">Remove from the board</button>` : ''}<button type="button" class="btn" data-act="close">Cancel</button></form>`); }
 function textBody(c) { return `${c.name} checked in to hunt: ${c.place}. Out by ${when(c.dueAt)}. https://maps.google.com/?q=${c.lat.toFixed(5)},${c.lng.toFixed(5)}${c.note ? ' ' + c.note : ''}`; }
 async function saveOffline() {
-  const b = pad(campBounds(), .75); let urls = [], top = 17;
-  const build = t => [12, 13, 14, 15, 16].filter(z => z <= t).flatMap(z => tilesIn(b, z).map(a => baseTile(kind, ...a))).concat([13, 14, 15, 16, 17].filter(z => z <= t).flatMap(z => tilesIn(b, z).map(a => parcelTile(...a))));
+  const b = pad(campBounds(), .75), keepKind = kind === 'topo' ? 'topo' : 'photo'; let urls = [], top = 17; // OpenStreetMap doesn't allow saving areas.
+  const build = t => [12, 13, 14, 15, 16].filter(z => z <= t).flatMap(z => tilesIn(b, z).map(a => baseTile(keepKind, ...a))).concat(keepKind === 'photo' && t >= 17 ? tilesIn(b, 17).map(a => sharpTile(...a)) : []).concat([13, 14, 15, 16, 17].filter(z => z <= t).flatMap(z => tilesIn(b, z).map(a => parcelTile(...a))));
   while ((urls = build(top)).length > 2500 && top > 13) top--;
   if (urls.length > 2500) return toast('Your land is spread over too wide an area to save at once.');
   let stop = false, done = 0, bad = 0;
@@ -354,7 +425,7 @@ async function saveOffline() {
   sheet.removeEventListener('close', onClose);
   if (stop) return toast('Stopped. What’s saved so far is kept.');
   if (!bad) ls.set('offline-' + campId, JSON.stringify({ at: Date.now() })); draw();
-  openSheet(bad ? 'Some of the map is missing' : 'Map saved', `<div class="stack"><p>${bad ? `${bad} of ${urls.length} pieces didn’t download. Run it again to fill the gaps.` : 'Property lines and the map around your land now work on this phone without signal.'}</p>${bad ? '<button class="btn main" data-act="save">Try again</button>' : ''}<button class="btn" data-act="close">Close</button></div>`);
+  openSheet(bad ? 'Some of the map is missing' : 'Map saved', `<div class="stack"><p>${bad ? `${bad} of ${urls.length} pieces didn’t download. Run it again to fill the gaps.` : `Property lines and the ${keepKind === 'topo' ? 'topo map' : 'aerial photos'} around your land now work on this phone without signal.`}</p>${bad ? '<button class="btn main" data-act="save">Try again</button>' : ''}<button class="btn" data-act="close">Close</button></div>`);
 }
 function findSheet() { openSheet('Find land by owner', `<form data-form="find"><p>Search the way the name appears on the tax bill, usually last name first. For a hunting club or company, use its name.</p><label>County<select name="fips" required><option value="">Choose a county</option>${COUNTIES.map(c => `<option value="${c.fips}" ${ls.get('fips') === c.fips ? 'selected' : ''}>${c.name}</option>`).join('')}</select></label>${field('Owner name', 'name', 'required minlength="3" autocomplete="off"')}<p class="err"></p><button class="btn main big">Search</button><button type="button" class="btn" data-act="close">Close</button></form><div id="hits" style="margin-top:16px"></div>`); }
 
@@ -369,7 +440,10 @@ const acts = {
   due: d => { sheet.querySelector('[name=due]').value = d.t; },
   iam: d => { setMe(d.id); closeSheet(); draw(); },
   gps: async () => { if (!S.mode) return toggleGps(); try { const p = await locate(); map.setView([p.lat, p.lng], 17); } catch (e) { toast(e.message); } },
-  base: () => { map.removeLayer(bases[kind]); kind = kind === 'photo' ? 'topo' : 'photo'; ls.set('base', kind); bases[kind].addTo(map).bringToBack(); drawMapUi(); },
+  base: d => { if (d.t === kind) return; map.removeLayer(bases[kind]); kind = d.t; ls.set('base', kind); bases[kind].addTo(map); inkLines(); drawMapUi(); if (kind === 'street' && !navigator.onLine) toast('The street map needs signal. Aerial and Topo work where you’ve saved them.'); },
+  wind: () => { S.wind = S.wind == null ? 0 : null; if (S.wind != null) loadWx(); drawMapUi(); drawWind(); },
+  windmap: () => { S.wind = 0; toMap(() => { if (S.stands.length || S.land.length) fit(campBounds()); drawMapUi(); drawWind(); }); }, wxload: () => loadWx(true),
+  earth: () => { const c = map.getCenter(); window.open(earthUrl(c.lat, c.lng, Math.min(4e5, 156543 * Math.cos(c.lat * Math.PI / 180) / 2 ** map.getZoom() * map.getSize().y * 1.6)), '_blank', 'noopener'); }, kml: saveKml,
   fitland: () => fit(campBounds()), gomap: () => { setTab('map'); if (S.land.length) setTimeout(() => fit(campBounds()), 50); },
   usespot: () => { const c = map.getCenter(); S.mode = null; drawMapUi(); D.spot = { lat: c.lat, lng: c.lng, acc: 0, via: 'map' }; checkinSheet(true); },
   cancelspot: () => { const m = S.mode; S.mode = null; drawMapUi(); if (m === 'checkin') checkinSheet(true); },
@@ -388,7 +462,7 @@ const acts = {
   invite: async () => { const url = location.origin + location.pathname + '#join=' + campId, text = `Join ${S.camp.name} on Stand Check so we know who’s in the woods. Code: ${pretty(campId)}`;
     try { if (navigator.share) await navigator.share({ title: 'Stand Check', text, url }); else { await navigator.clipboard.writeText(`${text}\n${url}`); toast('Invite copied. Paste it into a text.'); } } catch (e) { if (e.name !== 'AbortError') toast('Couldn’t open sharing. Copy the code above instead.'); } },
   leave: () => ask(`Remove ${S.camp.name || 'this camp'} from this phone?`, `${here()?.in ? 'You’re still checked in here, so check out first if you’re out of the woods. ' : ''}You’ll need the code ${pretty(campId)} to get back in. The camp stays up for everyone else. To visit another camp, use “Your camps” instead.`, 'Remove it', () => {
-    const id = campId; camps = camps.filter(c => c.id !== id); saveCamps(); for (const k of ['offline-', 'seen-', 'drafts-']) ls.set(k + id, null); ls.set('camp', null); ls.set('me', null); location.reload(); }, true),
+    const id = campId; camps = camps.filter(c => c.id !== id); saveCamps(); for (const k of ['offline-', 'seen-', 'drafts-', 'wx-']) ls.set(k + id, null); ls.set('camp', null); ls.set('me', null); location.reload(); }, true),
   camps: () => campId && campsSheet(), another: () => anotherSheet(),
   switch: d => { if (here()?.in) ask(`You’re still checked in at ${S.camp.name}`, 'The family there will keep seeing you in the woods until you check out.', 'Switch anyway', () => openCamp(d.id)); else openCamp(d.id); },
 };
@@ -418,7 +492,7 @@ document.addEventListener('submit', async e => {
 });
 addEventListener('online', draw); addEventListener('offline', draw);
 let w = innerWidth >= 900; addEventListener('resize', () => { if (w !== innerWidth >= 900) { w = !w; draw(); } map.invalidateSize(); });
-setInterval(() => { if (S.tab === 'board' || S.tab === 'stands') draw(); }, 30000);
+setInterval(() => { if (S.tab === 'board' || S.tab === 'stands' || S.tab === 'weather') draw(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
 drawMapUi();
 const invited = (location.hash.match(/join=([\w-]+)/) || [])[1]?.toUpperCase().replace(/[^A-Z0-9]/g, '');

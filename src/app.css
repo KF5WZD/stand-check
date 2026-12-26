@@ -27,8 +27,9 @@ main{position:relative;min-height:0;overflow:hidden}
 #map{position:absolute;inset:0;background:#33443A}
 #mapui{position:absolute;inset:0;pointer-events:none;z-index:900;display:flex;flex-direction:column;justify-content:space-between;padding:10px}
 #mapui>*{pointer-events:auto}
-nav{display:grid;grid-template-columns:repeat(5,1fr);background:var(--spruce);padding-bottom:env(safe-area-inset-bottom)}
+nav{display:grid;grid-template-columns:repeat(6,1fr);background:var(--spruce);padding-bottom:env(safe-area-inset-bottom)}
 nav button{background:none;border:0;border-top:4px solid transparent;color:var(--on-spruce);padding:10px 4px 12px;font-weight:600;min-height:52px}
+@media (max-width:480px){nav button{font-size:15px;padding-left:1px;padding-right:1px}}
 nav button[aria-current=page]{border-top-color:var(--on-spruce)}
 .note{padding:10px 12px;margin-bottom:14px;border-left:5px solid var(--warn);background:var(--tag);font-size:16px}
 section{margin-bottom:26px}
@@ -70,6 +71,20 @@ section>h2{font-size:21px;margin-bottom:10px}
 #where.on{border-color:#1D8A4A}#where.off{border-color:#D0202C}#where.unsure{border-color:#E39A1C}
 #where b{font:700 21px/1.15 "Barlow SC",sans-serif;display:block}
 .mapbtns{display:flex;flex-wrap:wrap;gap:8px;padding-bottom:18px}
+.top{display:grid;gap:8px;max-width:560px}
+.windbox{background:var(--tag);border-radius:5px;padding:10px 14px;border-left:10px solid #3E86C6}
+.windbox b{font:700 20px/1.15 "Barlow SC",sans-serif;display:block}
+.windbox input{width:100%;min-height:36px!important;padding:0!important;border:0!important;accent-color:#3E86C6;margin-top:4px}
+#blow{position:absolute;inset:0;width:100%;height:100%;z-index:500;pointer-events:none}
+.mapfoot{padding-bottom:14px;display:grid;gap:8px}
+.mapfoot .mapbtns{padding:0}
+.seg{display:flex;background:var(--tag);border-radius:5px;overflow:hidden}
+.seg button{border:0;background:none;padding:0 13px;min-height:46px;font-weight:600}
+.seg [aria-pressed=true]{background:var(--spruce);color:var(--on-spruce)}
+.mapbtns .btn[aria-pressed=true]{background:#3E86C6;border-color:#3E86C6;color:#fff}
+.shade{fill-opacity:.45}.pale .shade{fill-opacity:.2}
+.pale .stand:not(.busy) .tagname{color:#14201A;text-shadow:0 0 3px #fff,0 0 3px #fff,0 0 5px #fff}
+.leaflet-layer.dark{filter:hue-rotate(-28deg) saturate(1.4) brightness(.55)}
 .mapbtns .btn{background:var(--tag);border-color:var(--tag)}
 .mapbtns .btn.go{background:var(--blaze);border-color:var(--blaze)}
 .leaflet-container{font:inherit}
@@ -137,8 +152,21 @@ input:not([type=radio]),select{width:100%;min-height:50px;padding:8px 12px;borde
  nav{grid-column:1/-1}
  #app:not(.solo) .panel{right:auto;width:430px}
  #app:not(.solo) #map,#app:not(.solo) #mapui,#app:not(.solo) .mapbox{left:430px}
- nav [data-tab=map]{display:none}nav{grid-template-columns:repeat(4,107px)}
+ nav [data-tab=map]{display:none}nav{grid-template-columns:repeat(5,86px)}
  dialog{margin:auto;border-radius:12px}
 }
 .mapbox{position:absolute;inset:0;pointer-events:none}
 @media (prefers-reduced-motion:no-preference){dialog[open]{animation:up .18s ease-out}@keyframes up{from{transform:translateY(24px);opacity:.4}}}
+.note.alarm{border-color:var(--late);border-left-width:10px}
+.wxnow{display:flex;align-items:center;gap:14px;background:var(--tag);padding:14px;border-radius:5px}
+.wxnow .name{font-size:24px}
+.dial{flex:none;display:grid;place-items:center;width:78px;height:78px;border-radius:50%;background:#3E86C6;color:#fff}
+.moon{flex:none;width:78px;height:78px}
+.wxtxt{margin:12px 0}
+.strip{display:flex;overflow-x:auto;background:var(--tag);border-radius:5px;padding:8px 4px}
+.hr{flex:none;width:68px;display:grid;justify-items:center;gap:1px;text-align:center;font-size:16px;line-height:1.25}
+.hr small{color:var(--soft);font-size:13px}
+.hr .arrow{width:30px;height:30px;color:#2F77B8;margin:3px 0}
+@media (prefers-color-scheme:dark){.hr .arrow{color:#8CC3F2}}
+.nights{display:grid;grid-template-columns:repeat(7,1fr);background:var(--tag);border-radius:5px;padding:10px 2px;margin-bottom:12px;text-align:center}
+.nights div{display:grid;justify-items:center}.nights .moon{width:36px;height:36px;margin-bottom:4px}.nights b{font-size:13px}.nights small{font-size:13px;color:var(--soft)}

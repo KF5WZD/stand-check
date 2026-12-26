@@ -41,8 +41,12 @@ GitHub Pages publishes this repo at https://kf5wzd.github.io/stand-check/ from t
 ## Where the map comes from
 
 - Property lines and owners: Mississippi statewide parcels, August 2024 (MDEQ, MARIS, county tax offices). When a newer year is posted, change `YEAR` and `SERVICE` in `src/parcels.js` and rebuild. Properties you already marked keep their saved outline.
-- Aerial photo and topo: USGS National Map.
+- Aerial: USGS National Map, with 2025 USDA photos (30 cm) from MARIS up close. Topo: USGS National Map.
+- Street: OpenStreetMap. Its rules don't allow saving areas for offline use, so the app saves the aerial photos instead.
+- Forecast, wind and storm warnings: National Weather Service. Only a rounded location (about half a mile) is sent.
+- Sun and moon: SunCalc, worked out on the phone.
+- Google Earth can't be built into other apps. The app opens it at your spot, and can save your camp as a KML file for it.
 
 ## Change the code
 
-`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v10` in `sw.js`.
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v11` in `sw.js`.
