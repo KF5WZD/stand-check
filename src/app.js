@@ -97,7 +97,9 @@ function draw() {
   const wide = innerWidth >= 900, p = $('#panel');
   p.hidden = S.tab === 'map' && !wide;
   const view = S.tab === 'map' ? 'board' : S.tab;
-  const y = p.scrollTop; p.innerHTML = { board: boardView, stands: standsView, log: logView, camp: campView }[view](); p.scrollTop = y;
+  const html = { board: boardView, stands: standsView, log: logView, camp: campView }[view]();
+  // Redraw only when something changed, so a refresh never swaps a button out from under a finger.
+  if (html !== p.shown) { const y = p.shownView === view ? p.scrollTop : 0; p.innerHTML = p.shown = html; p.shownView = view; p.scrollTop = y; }
 }
 function signalNote() {
   if (!store.shared) return '<p class="note">Try-out mode: only this phone can see this board.</p>';
