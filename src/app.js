@@ -10,7 +10,7 @@ import { TYPES, iconOf, labelOf, autoName, groupOf, wordFor, tally } from './sta
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const VERSION = '1.11.0', MIN = 6e4, HR = 60 * MIN;
+const VERSION = '1.11.1', MIN = 6e4, HR = 60 * MIN;
 // Practice camps (no database) and shared camps are remembered separately.
 const PRE = window.STAND_CHECK_CONFIG?.projectId ? 'sc-' : 'cb-';
 const ls = { get: k => { try { return localStorage.getItem(PRE + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(PRE + k) : localStorage.setItem(PRE + k, v); } catch {} } };
@@ -559,7 +559,7 @@ async function saveOffline() {
   if (!bad) ls.set('offline-' + campId, JSON.stringify({ at: Date.now() })); draw();
   openSheet(bad ? 'Some of the map is missing' : 'Map saved', `<div class="stack"><p>${bad ? `${bad} of ${urls.length} pieces didn’t download. Run it again to fill the gaps.` : `Property lines and the ${keepKind === 'topo' ? 'topo map' : 'aerial photos'} around your land now work on this phone without signal.`}</p>${bad ? '<button class="btn main" data-act="save">Try again</button>' : ''}<button class="btn" data-act="close">Close</button></div>`);
 }
-function findSheet() { openSheet('Find land by owner', `<form data-form="find"><p>Search the way the name appears on the tax bill, usually last name first. For a hunting club or company, use its name.</p><label>County<select name="fips" required><option value="">Choose a county</option>${[['Mississippi', COUNTIES], ['Alabama', ALABAMA.filter(c => c.own)]].map(([st, l]) => `<optgroup label="${st}">${l.map(c => `<option value="${c.fips}" ${ls.get('fips') === c.fips ? 'selected' : ''}>${c.name}</option>`).join('')}</optgroup>`).join('')}</select><small class="soft">Alabama counties that don’t share owner names aren’t listed. Find that land on the map instead.</small></label>${field('Owner name', 'name', 'required minlength="3" autocomplete="off"')}<p class="err"></p><button class="btn main big">Search</button><button type="button" class="btn" data-act="close">Close</button></form><div id="hits" style="margin-top:16px"></div>`); }
+function findSheet() { openSheet('Find land by owner', `<form data-form="find"><p>Search the way the name appears on the tax bill, usually last name first. For a hunting club or company, use its name.</p><label>County<select name="fips" required><option value="">Choose a county</option>${[['Mississippi', COUNTIES], ['Alabama', ALABAMA.filter(c => c.own).map(c => ({ fips: c.fips, name: c.name + ', AL' }))]].map(([st, l]) => `<optgroup label="${st}">${l.map(c => `<option value="${c.fips}" ${ls.get('fips') === c.fips ? 'selected' : ''}>${c.name}</option>`).join('')}</optgroup>`).join('')}</select><small class="soft">Alabama counties that don’t share owner names aren’t listed. Find that land on the map instead.</small></label>${field('Owner name', 'name', 'required minlength="3" autocomplete="off"')}<p class="err"></p><button class="btn main big">Search</button><button type="button" class="btn" data-act="close">Close</button></form><div id="hits" style="margin-top:16px"></div>`); }
 
 /* ---------- actions ---------- */
 const acts = {
