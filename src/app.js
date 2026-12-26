@@ -2,7 +2,7 @@ import L from 'leaflet';
 import { landCheck, bounds, geomPoints, polys, pad, tilesIn, sunset } from './geo.js';
 import { YEAR, COUNTIES, parcelTile, baseTile, parcelsAt, parcelsByOwner, parcelById } from './parcels.js';
 import { makeStore } from './store.js';
-import { TYPES, iconOf, labelOf, autoName } from './stands.js';
+import { TYPES, iconOf, labelOf, autoName, isFeeder, wordFor, tally } from './stands.js';
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -125,12 +125,14 @@ function logView() {
   const days = new Map(); for (const c of S.checkins) { const d = new Date(c.inAt).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }); days.set(d, [...(days.get(d) || []), c]); }
   return [...days].map(([d, cs]) => `<section><h2>${d}</h2><ul class="rows">${cs.map(c => `<li><div><b>${esc(member(c.memberId)?.name || c.name)}</b>, ${esc(c.place)}<small>${clock(c.inAt)} to ${c.outAt ? when(c.outAt) : 'still in the woods'}${c.outBy && c.outBy !== c.memberId ? `, checked out by ${esc(member(c.outBy)?.name || 'someone else')}` : ''}${c.note ? `<br>${esc(c.note)}` : ''}</small></div></li>`).join('')}</ul></section>`).join('');
 }
+const badge = (t, busy) => `<span class="ico${busy ? ' busy' : t === 'feeder' ? ' feeder' : ''}">${iconOf(t)}</span>`;
 function standsView() {
-  const out = active(), n = drafts().length;
-  return `<div class="sticky"><button class="btn go big" data-act="place">${n ? `Finish placing ${n} ${n === 1 ? 'stand' : 'stands'}` : 'Add stands on the map'}</button></div>${signalNote()}
-  <section><h2>Our stands</h2>${S.stands.length ? `<ul class="rows">${S.stands.map(s => { const who = out.filter(c => c.standId === s.id).map(c => member(c.memberId)?.name || c.name), v = verdict(s);
-    return `<li><span class="ico${who.length ? ' busy' : ''}">${iconOf(s.type)}</span><div class="grow"><b>${esc(s.name)}</b><small>${labelOf(s.type)}${who.length ? `<br><b>${esc(who.join(', '))} ${who.length > 1 ? 'are' : 'is'} there now</b>` : ''}${v.state === 'off' ? '<br><b class="err">Off our land</b>' : v.state === 'unsure' ? '<br>Close to the property line' : ''}</small></div><button class="btn" data-act="stand" data-id="${s.id}">Edit</button></li>`; }).join('')}</ul>`
-    : '<p class="empty">No stands yet. Tap the button above, then tap the map wherever there’s a stand.</p>'}</section>`;
+  const out = active(), d = drafts(), stands = S.stands.filter(s => !isFeeder(s)), feeders = S.stands.filter(isFeeder);
+  const row = s => { const who = out.filter(c => c.standId === s.id).map(c => member(c.memberId)?.name || c.name), v = verdict(s);
+    return `<li>${badge(s.type, who.length)}<div class="grow"><b>${esc(s.name)}</b><small>${labelOf(s.type)}${who.length ? `<br><b>${esc(who.join(', '))} ${who.length > 1 ? 'are' : 'is'} there now</b>` : ''}${v.state === 'off' ? '<br><b class="err">Off our land</b>' : v.state === 'unsure' ? '<br>Close to the property line' : ''}</small></div><button class="btn" data-act="stand" data-id="${s.id}">Edit</button></li>`; };
+  return `<div class="sticky"><button class="btn go big" data-act="place">${d.length ? `Finish placing ${tally(d)}` : 'Add stands or feeders'}</button></div>${signalNote()}
+  <section><h2>Our stands</h2>${stands.length ? `<ul class="rows">${stands.map(row).join('')}</ul>` : '<p class="empty">No stands yet. Tap the button above, then tap the map wherever there’s a stand.</p>'}</section>
+  <section><h2>Our feeders</h2>${feeders.length ? `<ul class="rows">${feeders.map(row).join('')}</ul>` : '<p class="empty">No feeders yet. Add them the same way, and pick Feeder.</p>'}</section>`;
 }
 function campView() {
   const total = S.land.reduce((a, l) => a + (l.acres || 0), 0), saved = JSON.parse(ls.get('offline') || 'null');
@@ -157,6 +159,7 @@ const lines = new Tiles('', { make: parcelTile, minZoom: 13, maxNativeZoom: 17, 
 let lineFail = 0; lines.on('tileerror', () => { if (navigator.onLine && Date.now() - lineFail > 3e4) { lineFail = Date.now(); toast('Some property lines didn’t load. Don’t rely on gaps in the lines.'); } });
 const gDraft = L.layerGroup().addTo(map), gLand = L.layerGroup().addTo(map), gPts = L.layerGroup().addTo(map), gSel = L.layerGroup().addTo(map), gMe = L.layerGroup().addTo(map);
 const flip = r => r.map(([x, y]) => [y, x]);
+const iconOfPin = t => t === undefined ? '' : iconOf(t); // Check-ins away from a stand have no type.
 const standIcon = (icon, name, cls) => L.divIcon({ className: '', iconSize: null, html: `<div class="stand ${cls}">${icon ? `<span class="ico">${icon}</span>` : '<i></i>'}<span class="tagname">${esc(name)}</span></div>` });
 function drawMap() {
   gLand.clearLayers(); gPts.clearLayers();
@@ -167,8 +170,8 @@ function drawMap() {
     for (const p of all) { L.polygon(p.map(flip), { color: '#07222B', weight: 7, fill: false, interactive: false }).addTo(gLand); L.polygon(p.map(flip), { color: '#45D3FF', weight: 3.5, fill: false, interactive: false }).addTo(gLand); }
   }
   const out = active();
-  const pin = (lat, lng, name, busy, fn, icon) => L.marker([lat, lng], { title: name, zIndexOffset: busy ? 500 : 0, icon: standIcon(icon, name, busy ? 'busy' : '') }).addTo(gPts).on('click', fn);
-  for (const s of S.stands) { if (S.moving === s.id) continue; const c = out.filter(c => c.standId === s.id); pin(s.lat, s.lng, c.length ? `${c.map(c => member(c.memberId)?.name || c.name).join(', ')} at ${s.name}` : s.name, c.length, () => S.mode || standSheet(s.id), iconOf(s.type)); }
+  const pin = (lat, lng, name, busy, fn, icon) => L.marker([lat, lng], { title: name, zIndexOffset: busy ? 500 : 0, icon: standIcon(iconOfPin(icon), name, busy ? 'busy' : icon === 'feeder' ? 'feeder' : '') }).addTo(gPts).on('click', fn);
+  for (const s of S.stands) { if (S.moving === s.id) continue; const c = out.filter(c => c.standId === s.id); pin(s.lat, s.lng, c.length ? `${c.map(c => member(c.memberId)?.name || c.name).join(', ')} at ${s.name}` : s.name, c.length, () => S.mode || standSheet(s.id), s.type || null); }
   for (const c of out) if (c.lat != null && !S.stands.some(s => s.id === c.standId)) pin(c.lat, c.lng, member(c.memberId)?.name || c.name, true, () => S.mode || setTab('board'));
 }
 let viewed = false;
@@ -239,7 +242,7 @@ function checkinSheet(keep) {
   const v = placeVerdict();
   openSheet('Check in to hunt', `<form data-form="checkin">
    ${free.length > 1 ? `<label>Who’s going in<select name="who">${free.map(m => `<option value="${m.id}" ${m.id === D.who ? 'selected' : ''}>${esc(m.name)}${m.id === me ? ' (you)' : ''}</option>`).join('')}</select></label>` : ''}
-   <fieldset><legend>Where</legend><div class="pick">${S.stands.map(s => { const c = out.filter(c => c.standId === s.id); return radio(s.id, `<span class="inl"><span class="ico">${iconOf(s.type)}</span>${esc(s.name)}</span>`, c.length ? `${esc(c.map(c => member(c.memberId)?.name || c.name).join(', '))} is there now` : ''); }).join('')}
+   <fieldset><legend>Where</legend><div class="pick">${S.stands.filter(s => !isFeeder(s)).map(s => { const c = out.filter(c => c.standId === s.id); return radio(s.id, `<span class="inl">${badge(s.type)}${esc(s.name)}</span>`, c.length ? `${esc(c.map(c => member(c.memberId)?.name || c.name).join(', '))} is there now` : ''); }).join('')}
    ${radio('gps', 'Where I’m standing now', D.spot?.via === 'gps' ? `Found, good to about ${Math.round(D.spot.acc * 1.09361)} yards` : '')}${radio('map', 'A spot on the map', D.spot?.via === 'map' ? 'Spot picked' : '')}</div></fieldset>
    <div id="placev">${v}</div>
    <label>Out of the woods by<input type="time" name="due" value="${D.due}" required></label>
@@ -266,9 +269,9 @@ function doCheckin(p, v) {
 function checkOut(memberId) { S.checkins.filter(c => c.memberId === memberId && !c.outAt).forEach(c => patch('checkins', c.id, { outAt: Date.now(), outBy: me || null })); toast(navigator.onLine ? 'Checked out' : 'Checked out on this phone. It sends when you have signal and open the app.'); }
 
 /* ---------- stands, people, offline ---------- */
-const typePicker = (cur, act) => `<div class="types" role="group" aria-label="Kind of stand">${Object.entries(TYPES).map(([k, t]) => `<button type="button" data-act="${act}" data-t="${k}" aria-pressed="${k === cur}" aria-label="${t.label}">${t.icon}<span>${t.short}</span></button>`).join('')}</div>`;
+const typePicker = (cur, act) => `<div class="types" role="group" aria-label="Stand or feeder">${Object.entries(TYPES).map(([k, t]) => `<button type="button" data-act="${act}" data-t="${k}" aria-pressed="${k === cur}" aria-label="${t.label}">${t.icon}<span>${t.short}</span></button>`).join('')}</div>`;
 function standSheet(id) { const s = S.stands.find(s => s.id === id), v = verdict(s, 'It’s'); S.editType = s.type || null; map.setView([s.lat, s.lng], Math.max(15, map.getZoom()));
-  openSheet(s.name, `<form data-form="stand" data-id="${id}"><p class="verdict ${v.state}">${v.title}<br><span style="font-weight:400">${v.text}</span></p>${field('Name', 'name', `value="${esc(s.name)}" maxlength="40" required`)}<div><p style="font-weight:600;margin-bottom:6px">Kind of stand</p>${typePicker(s.type, 'etype')}</div><button class="btn go big">Save changes</button><button type="button" class="btn" data-act="movestand" data-id="${id}">Move it on the map</button><a class="btn" target="_blank" rel="noopener" href="https://maps.google.com/?q=${s.lat},${s.lng}">Open in Google Maps</a><button type="button" class="btn bad" data-act="dropstand" data-id="${id}">Remove this stand</button><button type="button" class="btn" data-act="close">Close</button></form>`); }
+  openSheet(s.name, `<form data-form="stand" data-id="${id}"><p class="verdict ${v.state}">${v.title}<br><span style="font-weight:400">${v.text}</span></p>${field('Name', 'name', `value="${esc(s.name)}" maxlength="40" required`)}<div><p style="font-weight:600;margin-bottom:6px">What is it?</p>${typePicker(s.type, 'etype')}</div><button class="btn go big">Save changes</button><button type="button" class="btn" data-act="movestand" data-id="${id}">Move it on the map</button><a class="btn" target="_blank" rel="noopener" href="https://maps.google.com/?q=${s.lat},${s.lng}">Open in Google Maps</a><button type="button" class="btn bad" data-act="dropstand" data-id="${id}">Remove this ${wordFor(s)}</button><button type="button" class="btn" data-act="close">Close</button></form>`); }
 
 /* ---------- placing stands: drop as many as you like, then save them all ---------- */
 let P = [], sel = -1, kindOf = 'elevated'; // P: stands dropped but not saved. Kept on the phone in case the app closes.
@@ -277,7 +280,7 @@ const keep = () => { if (!S.moving) ls.set('drafts', P.length ? JSON.stringify({
 const names = () => [...S.stands, ...P].map(s => s.name || '');
 function toMap(then) { if (innerWidth < 900) setTab('map'); else { draw(); drawMapUi(); } setTimeout(() => { map.invalidateSize(); then?.(); }, 50); }
 function startPlacing() { S.moving = null; drafts(); sel = P.length - 1; S.mode = 'stand'; drawMap(); drawDrafts(); toMap(() => { if (map.getZoom() < 13) fit(campBounds()); }); }
-function startMoving(id) { const s = S.stands.find(s => s.id === id); if (drafts().length) return toast('Save the stands you’re placing first.'); S.moving = id; P = [{ ...s }]; sel = 0; S.mode = 'stand'; closeSheet(); drawMap(); drawDrafts(); toMap(() => map.setView([s.lat, s.lng], Math.max(16, map.getZoom()))); }
+function startMoving(id) { const s = S.stands.find(s => s.id === id); if (drafts().length) return toast('Save the ones you’re placing first.'); S.moving = id; P = [{ ...s }]; sel = 0; S.mode = 'stand'; closeSheet(); drawMap(); drawDrafts(); toMap(() => map.setView([s.lat, s.lng], Math.max(16, map.getZoom()))); }
 function endPlacing() { S.mode = S.moving = null; P = []; sel = -1; ls.set('drafts', null); gDraft.clearLayers(); drawMap(); setTab('stands'); }
 function dropPin(ll, acc = 0) {
   if (S.moving) Object.assign(P[0], { lat: ll.lat, lng: ll.lng, acc });
@@ -287,29 +290,29 @@ function dropPin(ll, acc = 0) {
 function tapDrop(ll) { if (map.getZoom() < 13) { map.setView(ll, 15); return toast('Zoomed in. Now tap the exact spot.'); } dropPin(ll); }
 function drawDrafts() {
   gDraft.clearLayers();
-  P.forEach((s, i) => { const m = L.marker([s.lat, s.lng], { draggable: true, autoPan: true, title: s.name, zIndexOffset: i === sel ? 2000 : 1000, icon: standIcon(iconOf(s.type), s.name, 'draft' + (i === sel ? ' sel' : '')) }).addTo(gDraft);
+  P.forEach((s, i) => { const m = L.marker([s.lat, s.lng], { draggable: true, autoPan: true, title: s.name, zIndexOffset: i === sel ? 2000 : 1000, icon: standIcon(iconOf(s.type), s.name, 'draft' + (i === sel ? ' sel' : '') + (isFeeder(s) ? ' feeder' : '')) }).addTo(gDraft);
     m.on('click', () => { sel = i; drawDrafts(); drawPlacing(); });
     m.on('dragend', () => { const p = m.getLatLng(); Object.assign(s, { lat: p.lat, lng: p.lng, acc: 0 }); sel = i; keep(); drawDrafts(); drawPlacing(); }); });
 }
 function drawPlacing() {
   const s = P[sel], v = s && verdict(s, 'That’s'), n = P.length;
-  $('#mapui').innerHTML = `<div id="where" class="${v ? v.state : ''}" role="status">${v ? `<b>${v.title}</b>${v.state === 'none' ? 'Tap for another stand, or drag one to adjust it.' : v.text}` : '<b>Tap the map to drop a stand</b>Drop as many as you need, then save.'}</div>
+  $('#mapui').innerHTML = `<div id="where" class="${v ? v.state : ''}" role="status">${v ? `<b>${v.title}</b>${v.state === 'none' ? 'Tap to add another, or drag one to adjust it.' : v.text}` : '<b>Tap the map to drop a stand or feeder</b>Drop as many as you need, then save.'}</div>
   <div class="placing">${s ? `<label class="nm"><span>Name</span><input id="dname" maxlength="40" autocomplete="off" value="${esc(s.name)}"></label>` : ''}${typePicker(s ? s.type : kindOf, 'dtype')}
    <div class="pair"><button class="btn" data-act="dgps">Drop at my location</button>${s && !S.moving ? '<button class="btn bad" data-act="ddel">Remove</button>' : ''}</div>
-   <div class="saverow"><button class="btn" data-act="dcancel">Cancel</button><button class="btn go big" data-act="dsave" ${n ? '' : 'disabled'}>${S.moving ? 'Save this stand' : n ? `Save ${n} ${n === 1 ? 'stand' : 'stands'}` : 'Save stands'}</button></div></div>`;
+   <div class="saverow"><button class="btn" data-act="dcancel">Cancel</button><button class="btn go big" data-act="dsave" ${n ? '' : 'disabled'}>${S.moving ? `Save this ${wordFor(s)}` : n ? `Save ${tally(P)}` : 'Save'}</button></div></div>`;
 }
 document.addEventListener('input', e => { if (e.target.id !== 'dname' || !P[sel]) return; P[sel].name = e.target.value; P[sel].auto = false; keep(); });
 document.addEventListener('change', e => { if (e.target.id === 'dname') drawDrafts(); });
 function savePlaced() {
-  const n = P.length, moving = S.moving;
+  const said = tally(P), one = P[0], moving = S.moving;
   P.forEach((s, i) => { const name = s.name.trim() || (TYPES[s.type] ? autoName(s.type, names()) : 'Stand'); s.name = name;
     const d = { name, type: s.type || null, lat: s.lat, lng: s.lng, acc: Math.round(s.acc || 0) }; moving ? patch('stands', s.id, d) : put('stands', s.id, d); });
-  endPlacing(); toast(moving ? 'Stand saved' : `Saved ${n} ${n === 1 ? 'stand' : 'stands'}`);
+  endPlacing(); toast(moving ? `${one.name} saved` : `Saved ${said}`);
 }
 function leavePlacing(tab) {
   const go = () => { endPlacing(); setTab(tab); };
   if (S.moving || !P.length) return go();
-  openSheet(`Save ${P.length === 1 ? 'this stand' : `these ${P.length} stands`}?`, `<div class="stack"><button class="btn go big" data-act="yes">Save</button><button class="btn" data-act="close">Keep placing stands</button><button class="btn bad" data-act="no">Throw them away</button></div>`);
+  openSheet(`Save ${tally(P)}?`, `<div class="stack"><button class="btn go big" data-act="yes">Save</button><button class="btn" data-act="close">Keep placing</button><button class="btn bad" data-act="no">Don’t save</button></div>`);
   acts.yes = () => { closeSheet(); savePlaced(); setTab(tab); }; acts.no = () => { closeSheet(); go(); };
 }
 function personSheet(id) { const m = member(id); openSheet(m ? m.name : 'Add someone', `<form data-form="person" data-id="${id || ''}">${m ? '' : '<p>For kids or anyone without the app. You can check them in and out from your phone.</p>'}${field('Name', 'name', `value="${esc(m?.name)}" maxlength="40" required`)}${field('Mobile number (optional)', 'phone', `type="tel" value="${esc(m?.phone)}" maxlength="20"`)}<button class="btn main big">Save</button>${m && id !== me ? `<button type="button" class="btn bad" data-act="dropperson" data-id="${id}">Remove from the board</button>` : ''}<button type="button" class="btn" data-act="close">Cancel</button></form>`); }
@@ -353,7 +356,7 @@ const acts = {
   ddel: () => { P.splice(sel, 1); sel = P.length - 1; keep(); drawDrafts(); drawPlacing(); },
   dgps: async (d, b) => { b.disabled = true; b.textContent = 'Finding you'; try { const p = await locate(); if (S.mode !== 'stand') return; dropPin(p, p.acc); map.setView([p.lat, p.lng], Math.max(17, map.getZoom())); } catch (e) { toast(e.message); if (S.mode === 'stand') drawPlacing(); } },
   etype: d => { S.editType = d.t; sheet.querySelectorAll('.types button').forEach(b => b.setAttribute('aria-pressed', b.dataset.t === d.t)); },
-  stand: d => standSheet(d.id), dropstand: d => ask('Remove this stand?', 'It disappears from everyone’s map.', 'Remove it', () => drop('stands', d.id), true),
+  stand: d => standSheet(d.id), dropstand: d => ask(`Remove this ${wordFor(S.stands.find(s => s.id === d.id))}?`, 'It disappears from everyone’s map.', 'Remove it', () => drop('stands', d.id), true),
   person: d => personSheet(d.id), dropperson: d => ask(`Remove ${member(d.id).name}?`, 'Their past check-ins stay in the log.', 'Remove', () => { checkOutQuiet(d.id); drop('members', d.id); }, true),
   addland: d => { const p = S.found[d.i]; saveLand(p); closeSheet(); toast(`Added ${p.owner} to our land`); },
   dropland: d => { drop('land', d.id); closeSheet(); toast('Removed from our land'); },
@@ -371,7 +374,7 @@ const forms = {
   async join(f) { const id = f.code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (id.length !== 12 || !(await store.campExists(id))) throw new Error('No camp has that code. Check it against the invite.'); ls.set('me', null); me = null; setCamp(id); },
   newme(f) { const id = rand(12); put('members', id, { name: f.name.value.trim(), phone: f.phone.value.trim() }); me = id; ls.set('me', id); closeSheet(); draw(); },
   person(f) { const id = f.dataset.id || rand(12); put('members', id, { name: f.name.value.trim(), phone: f.phone.value.trim() }); closeSheet(); },
-  stand(f) { patch('stands', f.dataset.id, { name: f.name.value.trim(), type: S.editType || null }); closeSheet(); toast('Stand saved'); },
+  stand(f) { patch('stands', f.dataset.id, { name: f.name.value.trim(), type: S.editType || null }); closeSheet(); toast(`${f.name.value.trim()} saved`); },
   checkin(f) { keepForm(); const p = place(); if (!p) throw new Error('Pick where you’ll be.'); if (!D.who) throw new Error('Everyone is already checked in.');
     const v = verdict(p, 'That’s'), busy = active().filter(c => p.standId && c.standId === p.standId), warn = [];
     if (busy.length) warn.push(`${busy.map(c => c.name).join(', ')} is already at ${p.name}.`);

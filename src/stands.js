@@ -1,4 +1,4 @@
-// The four stand types. Icons are drawn on a 48 x 48 grid in the current text colour.
+// The four stand types, plus feeders. Feeders sit in the same list but nobody checks in to one. Icons are drawn on a 48 x 48 grid in the current text colour.
 const svg = d => `<svg viewBox="0 0 48 48" fill="currentColor" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const line = (d, w) => `<path fill="none" stroke-width="${w}" d="${d}"/>`;
 export const TYPES = {
@@ -9,7 +9,9 @@ export const TYPES = {
   // A pop-up hub blind sitting on the ground.
   blind: { label: 'Ground blind', short: 'Blind', icon: svg(`<path stroke="none" fill-rule="evenodd" d="M24 8 40 14 44 41H4L8 14zM12 20l-1 8h11v-8zM26 20v8h11l-1-8z"/>${line('M2 43h44', 3)}`) },
   // A ladder leaning up to a seat against a tree.
-  ladder: { label: 'Ladder stand', short: 'Ladder', icon: svg(`<path stroke="none" d="M34 2h9v44h-9z"/>${line('M16 17h18M18 17V8', 3.6)}${line('M17 18 5 45M27 18 15 45M15 24h9M12 31h9M9 38h9', 2.8)}`) }
+  ladder: { label: 'Ladder stand', short: 'Ladder', icon: svg(`<path stroke="none" d="M34 2h9v44h-9z"/>${line('M16 17h18M18 17V8', 3.6)}${line('M17 18 5 45M27 18 15 45M15 24h9M12 31h9M9 38h9', 2.8)}`) },
+  // A barrel on tripod legs, throwing corn.
+  feeder: { label: 'Feeder', short: 'Feeder', icon: svg(`<path stroke="none" d="M12 3h24v4H12zM14 8.5h20V22l-6 6h-8l-6-6z"/>${line('M14 21 6 45M34 21l8 24', 2.8)}<path stroke="none" d="M22 29h4v3h-4z"/>${['16 37', '24 36.5', '32 37', '19 43', '29 43'].map(p => `<circle stroke="none" cx="${p.split(' ')[0]}" cy="${p.split(' ')[1]}" r="1.9"/>`).join('')}`) }
 };
 const plain = svg('<path stroke="none" d="M24 8 40 24 24 40 8 24z"/>');
 export const iconOf = t => TYPES[t]?.icon || plain;
@@ -19,4 +21,11 @@ export function autoName(type, taken) {
   const used = new Set(taken.map(n => n.toLowerCase())); let i = 1;
   while (used.has(`${TYPES[type].label} ${i}`.toLowerCase())) i++;
   return `${TYPES[type].label} ${i}`;
+}
+export const isFeeder = s => s?.type === 'feeder';
+export const wordFor = s => isFeeder(s) ? 'feeder' : 'stand';
+// "3 stands and 1 feeder"
+export function tally(list) {
+  const f = list.filter(isFeeder).length, n = list.length - f, say = (k, w) => k ? `${k} ${w}${k > 1 ? 's' : ''}` : '';
+  return [say(n, 'stand'), say(f, 'feeder')].filter(Boolean).join(' and ');
 }
