@@ -1,4 +1,10 @@
-// Paste your Firebase web app settings between the braces. README.md shows where to find them.
-// While this is empty, the app runs on one phone only and nothing is shared with the family.
+// Firebase web app settings. These are public by design; the camp code and the
+// security rules (firestore.rules) are what protect the board.
 window.STAND_CHECK_CONFIG = {
+  apiKey: "AIzaSyD8DimIFMl-44jONbR4jmlRfBm16PGt2s4",
+  authDomain: "stand-check.firebaseapp.com",
+  projectId: "stand-check",
+  storageBucket: "stand-check.firebasestorage.app",
+  messagingSenderId: "306050466235",
+  appId: "1:306050466235:web:bca8f83ff55a16b143049e"
 };
