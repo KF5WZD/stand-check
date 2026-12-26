@@ -15,6 +15,16 @@ const rand = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => ALPHA[
 const pretty = c => c.replace(/(.{4})(?=.)/g, '$1-');
 const S = { camp: {}, members: [], stands: [], land: [], checkins: [], stale: false, tab: 'board', fix: null, mode: null, loaded: new Set() };
 let campId = ls.get('camp'), me = ls.get('me'), subs = [];
+// Every camp this phone belongs to: { id, name, me: which tag is mine there, in: am I checked in there }.
+let camps = []; try { camps = JSON.parse(ls.get('camps')) || []; } catch {}
+const here = () => camps.find(c => c.id === campId);
+const saveCamps = () => ls.set('camps', JSON.stringify(camps));
+if (campId && !here()) { camps.push({ id: campId, name: '', me }); saveCamps(); for (const k of ['offline', 'seen']) { ls.set(`${k}-${campId}`, ls.get(k)); ls.set(k, null); } }
+function setMe(id) { me = id; ls.set('me', id); const c = here(); if (c) { c.me = id; saveCamps(); } }
+function openCamp(id) { // Starts the page fresh so nothing carries over from the last camp.
+  let c = camps.find(c => c.id === id); if (!c) camps.push(c = { id, name: '', me: null });
+  saveCamps(); ls.set('camp', id); ls.set('me', c.me); history.replaceState(null, '', location.pathname + location.search); location.reload();
+}
 const store = makeStore(window.STAND_CHECK_CONFIG, e => { console.error(e);
   toast(e.code === 'permission-denied' ? 'The camp database refused that. Check that the security rules were published.' : 'Something didn’t save: ' + (e.message || e)); });
 
@@ -54,17 +64,21 @@ function ask(title, text, label, fn, bad) {
 
 /* ---------- start, create, join ---------- */
 const field = (label, name, attrs = '') => `<label>${label}<input name="${name}" ${attrs}></label>`;
+const entryForms = code => `<form data-form="join" class="stack">${field('Camp code', 'code', `value="${esc(pretty(code))}" autocapitalize="characters" autocomplete="off" placeholder="ABCD-EFGH-JKLM" required`)}<p class="err"></p><button class="btn go big">Join the camp</button></form>
+    <form data-form="create" class="stack"><h3 style="font-size:23px">${camps.length ? 'Or start a new one' : 'Setting it up for the first time?'}</h3>${field('Camp name', 'name', 'maxlength="60" required')}<p class="err"></p><button class="btn main">Start a new camp</button></form>`;
+const campList = () => `<ul class="rows">${camps.map(c => `<li><div class="grow"><b>${esc(c.name || pretty(c.id))}</b>${c.id === campId ? '<small>Open now</small>' : ''}${c.in ? '<small><b>You’re checked in here</b></small>' : ''}</div>${c.id === campId ? '' : `<button class="btn" data-act="switch" data-id="${c.id}">Open</button>`}</li>`).join('')}</ul>`;
+const campsSheet = () => openSheet('Your camps', `<div class="stack">${campList()}<button class="btn main" data-act="another">Join or start another camp</button><button class="btn" data-act="close">Close</button></div>`);
+const anotherSheet = (code = '') => openSheet(code ? 'Join this camp?' : 'Another camp', `<div class="stack">${campId ? `<p>${esc(S.camp.name || 'Your current camp')} stays on this phone. You can switch back any time.</p>` : ''}${entryForms(code)}<button class="btn" data-act="close">Cancel</button></div>`);
 function startScreen() {
   const code = (location.hash.match(/join=([\w-]+)/) || [])[1] || '';
   const ios = /iP(hone|ad|od)/.test(navigator.userAgent) && !navigator.standalone;
   $('#app').classList.add('solo'); $('#nav').hidden = true; $('#mapui').hidden = true;
   $('#panel').hidden = false;
-  $('#panel').innerHTML = `<div class="start">
+  $('#panel').innerHTML = `<div class="start">${camps.length ? `<div><h3 style="font-size:23px;margin-bottom:10px">Your camps</h3>${campList()}</div>` : ''}
     <div><h2>Who’s in the woods, and where</h2><p>Hang your tag when you head out. Pull it when you’re back. The family sees the same board.</p></div>
     ${store.shared ? '' : '<p class="note">Try-out mode: this board stays on this phone. To share it with the family, connect the free database (see README).</p>'}
     ${ios ? `<p class="note">On iPhone, first tap Share, then “Add to Home Screen”, and open Stand Check from there. ${code ? `You’ll type this code: <b>${esc(pretty(code))}</b>` : ''}</p>` : ''}
-    <form data-form="join" class="stack">${field('Camp code', 'code', `value="${esc(pretty(code))}" autocapitalize="characters" autocomplete="off" placeholder="ABCD-EFGH-JKLM" required`)}<p class="err"></p><button class="btn go big">Join the camp</button></form>
-    <form data-form="create" class="stack"><h3 style="font-size:23px">Setting it up for the first time?</h3>${field('Camp name', 'name', 'maxlength="60" required')}<p class="err"></p><button class="btn main">Start a new camp</button></form></div>`;
+    ${entryForms(code)}</div>`;
 }
 function whoSheet() {
   openSheet('Which tag is yours?', `<div class="stack">${S.members.length ? `<div class="stack">${S.members.map(m => `<button class="btn" data-act="iam" data-id="${m.id}">${esc(m.name)}</button>`).join('')}</div><p class="soft">Not listed? Add yourself.</p>` : ''}
@@ -74,13 +88,13 @@ function setCamp(id) {
   campId = id; ls.set('camp', id); history.replaceState(null, '', location.pathname + location.search); S.loaded.clear();
   subs.forEach(f => f()); subs = [];
   $('#app').classList.remove('solo'); $('#nav').hidden = false; $('#mapui').hidden = false; map.invalidateSize();
-  subs.push(store.watchCamp(id, d => { S.camp = d; draw(); }));
+  subs.push(store.watchCamp(id, d => { S.camp = d; const c = here(); if (c && d.name && c.name !== d.name) { c.name = d.name; saveCamps(); } draw(); }));
   for (const col of ['members', 'stands', 'land', 'checkins']) subs.push(store.watch(id, col, (rows, fromCache) => {
     if (col === 'members') rows.sort((a, b) => a.name.localeCompare(b.name));
     if (col === 'stands') rows.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
     if (col === 'land') rows = rows.map(r => ({ ...r, geom: r.geom || JSON.parse(r.geometry) }));
     S[col] = rows; S.loaded.add(col);
-    if (col === 'checkins') { S.stale = fromCache; if (!fromCache) ls.set('seen', Date.now()); }
+    if (col === 'checkins') { S.stale = fromCache; if (!fromCache) ls.set('seen-' + campId, Date.now()); }
     draw(); if (col !== 'members') drawMap(); if (col === 'land') firstView();
     if (col === 'members' && !fromCache && !member(me) && !sheet.open) whoSheet();
   }));
@@ -90,7 +104,8 @@ function setCamp(id) {
 /* ---------- panels ---------- */
 function draw() {
   if (!campId) return;
-  const out = active(), late = out.filter(c => c.dueAt < Date.now()).length;
+  const out = active(), late = out.filter(c => c.dueAt < Date.now()).length, mineIn = out.some(c => c.memberId === me), h = here();
+  if (h && S.loaded.has('checkins') && !!h.in !== mineIn) { h.in = mineIn; saveCamps(); }
   $('#title').textContent = S.camp.name || 'Stand Check';
   $('#sub').textContent = out.length ? `${out.length} in the woods${late ? `, ${late} late` : ''}` : 'Everyone’s out of the woods';
   $('#nav').querySelectorAll('button').forEach(b => b.dataset.tab === S.tab ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
@@ -104,7 +119,7 @@ function draw() {
 function signalNote() {
   if (!store.shared) return '<p class="note">Try-out mode: only this phone can see this board.</p>';
   if (S.checkins.some(c => c.pending)) return `<p class="note"><b>Not sent yet.</b> This phone has no signal, so the family can’t see your latest change. It sends by itself once you have signal and open the app.</p>`;
-  if (S.stale || !navigator.onLine) { const t = +ls.get('seen'); return `<p class="note"><b>No signal.</b> ${t ? `This is the board as of ${when(t)}.` : 'The board hasn’t loaded yet.'} It may have changed since.</p>`; }
+  if (S.stale || !navigator.onLine) { const t = +ls.get('seen-' + campId); return `<p class="note"><b>No signal.</b> ${t ? `This is the board as of ${when(t)}.` : 'The board hasn’t loaded yet.'} It may have changed since.</p>`; }
   return '';
 }
 function boardView() {
@@ -118,7 +133,7 @@ function boardView() {
       `${tel ? `<a class="btn" href="tel:${tel}">Call</a>` : ''}<button class="btn" data-act="outfor" data-id="${c.id}">Check out</button>`}
      ${c.lat != null ? `<button class="btn" data-act="show" data-lat="${c.lat}" data-lng="${c.lng}">Show on map</button>` : ''}</div></li>`; };
   const last = id => S.checkins.find(c => c.memberId === id && c.outAt);
-  return `<div class="sticky">${mine ? `<button class="btn main big" data-act="out">Check out, I’m out of the woods</button>` : `<button class="btn go big" data-act="in">Check in to hunt</button>`}</div>${signalNote()}
+  return `<div class="sticky">${mine ? `<button class="btn main big" data-act="out">Check out, I’m out of the woods</button>` : `<button class="btn go big" data-act="in">Check in to hunt</button>`}</div>${camps.filter(c => c.in && c.id !== campId).map(c => `<p class="note"><b>You’re still checked in at ${esc(c.name || 'another camp')}.</b><br><button class="btn" style="margin-top:8px" data-act="switch" data-id="${c.id}">Open that camp</button></p>`).join('')}${signalNote()}
    <section><h2>In the woods</h2>${out.length ? `<ul class="tags">${out.sort((a, b) => a.dueAt - b.dueAt).map(tag).join('')}</ul>` : '<p class="empty">Nobody is checked in.</p>'}</section>
    ${home.length ? `<section><h2>Out of the woods</h2><ul class="tags home">${home.map(m => { const l = last(m.id); return `<li class="tag"><p class="name">${esc(m.name)}</p>${l && sameDay(l.outAt, now) ? `<small>Out at ${clock(l.outAt)}</small>` : ''}</li>`; }).join('')}</ul></section>` : ''}`;
 }
@@ -137,16 +152,17 @@ function standsView() {
   <section><h2>Our feeders</h2>${feeders.length ? `<ul class="rows">${feeders.map(row).join('')}</ul>` : '<p class="empty">No feeders yet. Add them the same way, and pick Feeder.</p>'}</section>`;
 }
 function campView() {
-  const total = S.land.reduce((a, l) => a + (l.acres || 0), 0), saved = JSON.parse(ls.get('offline') || 'null');
+  const total = S.land.reduce((a, l) => a + (l.acres || 0), 0), saved = JSON.parse(ls.get('offline-' + campId) || 'null');
   const row = (a, b, btn) => `<li><div><b>${a}</b>${b ? `<small>${b}</small>` : ''}</div>${btn}</li>`;
   return `${signalNote()}
   ${store.shared ? `<section><h2>Invite the family</h2><p>Anyone with this code can see and change the board, so share it only with people you hunt with.</p><p class="code">${pretty(campId)}</p><button class="btn main" data-act="invite">Send an invite</button></section>` : ''}
+  <section><h2>Your camps</h2>${campList()}<button class="btn" data-act="another">Join or start another camp</button></section>
   <section><h2>Our land</h2>${S.land.length ? `<p style="margin-bottom:8px">${S.land.length} ${S.land.length === 1 ? 'property' : 'properties'}, ${Math.round(total)} acres</p><ul class="rows">${S.land.map(l => row(esc(l.owner), `${acres(l.acres)}, ${esc(l.county)}`, `<button class="btn" data-act="showland" data-id="${l.id}">Show</button>`)).join('')}</ul>` : '<p class="empty" style="margin-bottom:12px">Mark the land you’re allowed to hunt. The app then warns anyone who’s off it.</p>'}
    <div class="pair"><button class="btn main" data-act="find">Find land by owner</button><button class="btn" data-act="gomap">Pick it on the map</button></div></section>
   <section><h2>Map without signal</h2><p style="margin-bottom:10px">${saved ? `Saved on this phone ${new Date(saved.at).toLocaleDateString()}.` : 'Do this on Wi-Fi before you leave the house. Each phone saves its own copy.'}</p><button class="btn ${saved ? '' : 'main'}" data-act="save" ${S.land.length || S.stands.length ? '' : 'disabled'}>${saved ? 'Save it again' : 'Save our land to this phone'}</button>${S.land.length || S.stands.length ? '' : '<p class="soft">Add your land first.</p>'}</section>
   <section><h2>People</h2><ul class="rows">${S.members.map(m => row(esc(m.name) + (m.id === me ? ' (you)' : ''), esc(m.phone), `<button class="btn" data-act="person" data-id="${m.id}">Edit</button>`)).join('')}</ul><button class="btn" data-act="person">Add someone without a phone</button></section>
   <section><h2>About the property lines</h2><p>Lines come from Mississippi’s ${YEAR} statewide parcel map, built from county tax maps. They can be out of date or off by many yards, and they are not a survey. Go by the posted lines, and ask the landowner when it’s close.</p><p style="margin-top:8px">This app stores a location only when someone checks in or adds a stand. It never follows you.</p></section>
-  <button class="btn bad" data-act="leave">Leave this camp on this phone</button>`;
+  <button class="btn bad" data-act="leave">Remove this camp from this phone</button>`;
 }
 function setTab(t) { S.tab = t; draw(); drawMapUi(); if (t === 'map') setTimeout(() => map.invalidateSize(), 0); }
 
@@ -277,13 +293,13 @@ function standSheet(id) { const s = S.stands.find(s => s.id === id), v = verdict
 
 /* ---------- placing stands: drop as many as you like, then save them all ---------- */
 let P = [], sel = -1, kindOf = 'elevated'; // P: stands dropped but not saved. Kept on the phone in case the app closes.
-function drafts() { if (S.moving) return []; if (!P.length) { try { const d = JSON.parse(ls.get('drafts') || 'null'); if (d?.camp === campId) P = d.list; } catch {} } return P; }
-const keep = () => { if (!S.moving) ls.set('drafts', P.length ? JSON.stringify({ camp: campId, list: P }) : null); };
+function drafts() { if (S.moving) return []; if (!P.length) { try { const d = JSON.parse(ls.get('drafts-' + campId) || 'null'); if (d?.camp === campId) P = d.list; } catch {} } return P; }
+const keep = () => { if (!S.moving) ls.set('drafts-' + campId, P.length ? JSON.stringify({ camp: campId, list: P }) : null); };
 const names = () => [...S.stands, ...P].map(s => s.name || '');
 function toMap(then) { if (innerWidth < 900) setTab('map'); else { draw(); drawMapUi(); } setTimeout(() => { map.invalidateSize(); then?.(); }, 50); }
 function startPlacing() { S.moving = null; drafts(); sel = P.length - 1; S.mode = 'stand'; drawMap(); drawDrafts(); toMap(() => { if (map.getZoom() < 13) fit(campBounds()); }); }
 function startMoving(id) { const s = S.stands.find(s => s.id === id); if (drafts().length) return toast('Save the ones you’re placing first.'); S.moving = id; P = [{ ...s }]; sel = 0; S.mode = 'stand'; closeSheet(); drawMap(); drawDrafts(); toMap(() => map.setView([s.lat, s.lng], Math.max(16, map.getZoom()))); }
-function endPlacing() { S.mode = S.moving = null; P = []; sel = -1; ls.set('drafts', null); gDraft.clearLayers(); drawMap(); setTab('stands'); }
+function endPlacing() { S.mode = S.moving = null; P = []; sel = -1; ls.set('drafts-' + campId, null); gDraft.clearLayers(); drawMap(); setTab('stands'); }
 function dropPin(ll, acc = 0) {
   if (S.moving) Object.assign(P[0], { lat: ll.lat, lng: ll.lng, acc });
   else { P.push({ id: rand(12), lat: ll.lat, lng: ll.lng, acc, type: kindOf, name: autoName(kindOf, names()), auto: true }); sel = P.length - 1; }
@@ -333,7 +349,7 @@ async function saveOffline() {
   await Promise.all([1, 2, 3, 4].map(async () => { while (work.length && !stop) { const u = work.shift(); try { await one(u); } catch { try { await one(u); } catch { bad++; } } done++; const p = $('#prog'); if (p && !stop) { p.textContent = `${done} of ${urls.length} pieces`; $('#bar').value = done; } } }));
   sheet.removeEventListener('close', onClose);
   if (stop) return toast('Stopped. What’s saved so far is kept.');
-  if (!bad) ls.set('offline', JSON.stringify({ at: Date.now() })); draw();
+  if (!bad) ls.set('offline-' + campId, JSON.stringify({ at: Date.now() })); draw();
   openSheet(bad ? 'Some of the map is missing' : 'Map saved', `<div class="stack"><p>${bad ? `${bad} of ${urls.length} pieces didn’t download. Run it again to fill the gaps.` : 'Property lines and the map around your land now work on this phone without signal.'}</p>${bad ? '<button class="btn main" data-act="save">Try again</button>' : ''}<button class="btn" data-act="close">Close</button></div>`);
 }
 function findSheet() { openSheet('Find land by owner', `<form data-form="find"><p>Search the way the name appears on the tax bill, usually last name first. For a hunting club or company, use its name.</p><label>County<select name="fips" required><option value="">Choose a county</option>${COUNTIES.map(c => `<option value="${c.fips}" ${ls.get('fips') === c.fips ? 'selected' : ''}>${c.name}</option>`).join('')}</select></label>${field('Owner name', 'name', 'required minlength="3" autocomplete="off"')}<p class="err"></p><button class="btn main big">Search</button><button type="button" class="btn" data-act="close">Close</button></form><div id="hits" style="margin-top:16px"></div>`); }
@@ -347,7 +363,7 @@ const acts = {
   textit: d => { location.href = 'sms:?&body=' + encodeURIComponent(textBody(S.checkins.find(c => c.id === d.id))); },
   show: d => { setTab(innerWidth < 900 ? 'map' : S.tab); setTimeout(() => map.setView([+d.lat, +d.lng], 16), 50); },
   due: d => { sheet.querySelector('[name=due]').value = d.t; },
-  iam: d => { me = d.id; ls.set('me', me); closeSheet(); draw(); },
+  iam: d => { setMe(d.id); closeSheet(); draw(); },
   gps: async () => { if (!S.mode) return toggleGps(); try { const p = await locate(); map.setView([p.lat, p.lng], 17); } catch (e) { toast(e.message); } },
   base: () => { map.removeLayer(bases[kind]); kind = kind === 'photo' ? 'topo' : 'photo'; ls.set('base', kind); bases[kind].addTo(map).bringToBack(); drawMapUi(); },
   fitland: () => fit(campBounds()), gomap: () => { setTab('map'); if (S.land.length) setTimeout(() => fit(campBounds()), 50); },
@@ -367,14 +383,17 @@ const acts = {
   hit: async (d, b) => { const p = S.hits[d.i]; b.disabled = true; b.textContent = 'Loading'; try { const f = await parcelById(p.layer, p.fid); if (!f) throw 0; S.found = [f]; closeSheet(); setTab(innerWidth < 900 ? 'map' : S.tab); setTimeout(() => { fit(bounds(geomPoints(f.geometry))); showParcels([f]); }, 60); } catch { b.disabled = false; b.textContent = 'Open'; toast('That one didn’t load. Try again.'); } },
   invite: async () => { const url = location.origin + location.pathname + '#join=' + campId, text = `Join ${S.camp.name} on Stand Check so we know who’s in the woods. Code: ${pretty(campId)}`;
     try { if (navigator.share) await navigator.share({ title: 'Stand Check', text, url }); else { await navigator.clipboard.writeText(`${text}\n${url}`); toast('Invite copied. Paste it into a text.'); } } catch (e) { if (e.name !== 'AbortError') toast('Couldn’t open sharing. Copy the code above instead.'); } },
-  leave: () => ask('Leave this camp on this phone?', `You’ll need the code ${pretty(campId)} to get back in. The board stays up for everyone else.`, 'Leave', () => { ls.set('camp', null); ls.set('me', null); ls.set('offline', null); ls.set('drafts', null); location.reload(); }, true)
+  leave: () => ask(`Remove ${S.camp.name || 'this camp'} from this phone?`, `${here()?.in ? 'You’re still checked in here, so check out first if you’re out of the woods. ' : ''}You’ll need the code ${pretty(campId)} to get back in. The camp stays up for everyone else. To visit another camp, use “Your camps” instead.`, 'Remove it', () => {
+    const id = campId; camps = camps.filter(c => c.id !== id); saveCamps(); for (const k of ['offline-', 'seen-', 'drafts-']) ls.set(k + id, null); ls.set('camp', null); ls.set('me', null); location.reload(); }, true),
+  camps: () => campId && campsSheet(), another: () => anotherSheet(),
+  switch: d => { if (here()?.in) ask(`You’re still checked in at ${S.camp.name}`, 'The family there will keep seeing you in the woods until you check out.', 'Switch anyway', () => openCamp(d.id)); else openCamp(d.id); },
 };
 const checkOutQuiet = id => S.checkins.filter(c => c.memberId === id && !c.outAt).forEach(c => patch('checkins', c.id, { outAt: Date.now(), outBy: me || null }));
 document.addEventListener('click', e => { const t = e.target.closest('[data-tab]'); if (t) { if (S.mode === 'stand') { if (t.dataset.tab !== 'map') leavePlacing(t.dataset.tab); return; } S.mode = null; return setTab(t.dataset.tab); } const b = e.target.closest('[data-act]'); if (b && !b.disabled) acts[b.dataset.act]?.(b.dataset, b); });
 const forms = {
-  async create(f) { const id = rand(12); await store.createCamp(id, { name: f.name.value.trim(), createdAt: Date.now() }); ls.set('me', null); me = null; setCamp(id); },
-  async join(f) { const id = f.code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (id.length !== 12 || !(await store.campExists(id))) throw new Error('No camp has that code. Check it against the invite.'); ls.set('me', null); me = null; setCamp(id); },
-  newme(f) { const id = rand(12); put('members', id, { name: f.name.value.trim(), phone: f.phone.value.trim() }); me = id; ls.set('me', id); closeSheet(); draw(); },
+  async create(f) { const id = rand(12); await store.createCamp(id, { name: f.name.value.trim(), createdAt: Date.now() }); openCamp(id); },
+  async join(f) { const id = f.code.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); if (id.length !== 12 || !(await store.campExists(id))) throw new Error('No camp has that code. Check it against the invite.'); openCamp(id); },
+  newme(f) { const id = rand(12); put('members', id, { name: f.name.value.trim(), phone: f.phone.value.trim() }); setMe(id); closeSheet(); draw(); },
   person(f) { const id = f.dataset.id || rand(12); put('members', id, { name: f.name.value.trim(), phone: f.phone.value.trim() }); closeSheet(); },
   stand(f) { patch('stands', f.dataset.id, { name: f.name.value.trim(), type: S.editType || null }); closeSheet(); toast(`${f.name.value.trim()} saved`); },
   checkin(f) { keepForm(); const p = place(); if (!p) throw new Error('Pick where you’ll be.'); if (!D.who) throw new Error('Everyone is already checked in.');
@@ -398,4 +417,7 @@ let w = innerWidth >= 900; addEventListener('resize', () => { if (w !== innerWid
 setInterval(() => { if (S.tab === 'board' || S.tab === 'stands') draw(); }, 30000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn(e));
 drawMapUi();
-if (campId) setCamp(campId); else startScreen();
+const invited = (location.hash.match(/join=([\w-]+)/) || [])[1]?.toUpperCase().replace(/[^A-Z0-9]/g, '');
+if (invited && invited !== campId && camps.some(c => c.id === invited)) openCamp(invited); // An invite to a camp already on this phone.
+else if (campId) { setCamp(campId); if (invited && invited !== campId) anotherSheet(invited); }
+else startScreen();

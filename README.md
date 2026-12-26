@@ -33,6 +33,7 @@ GitHub Pages publishes this repo at https://kf5wzd.github.io/stand-check/ from t
 
 - **No live tracking.** A location is stored only when someone checks in or adds a stand.
 - **Checking in needs signal to reach the family.** Without it, the phone keeps the check-in, marks it "Not sent yet" and offers to text it instead.
+- **More than one camp.** Tap the camp name at the top to switch, join or start another. Each phone keeps its own list, so keep your camp codes somewhere safe.
 - **There are no alarms.** The board marks someone late, but nobody's phone buzzes. Someone has to look.
 - **Property lines are not a survey.** They come from the state's 2024 parcel release, built from county tax maps.
 - Anyone with the camp code can see and change the board.
@@ -44,4 +45,4 @@ GitHub Pages publishes this repo at https://kf5wzd.github.io/stand-check/ from t
 
 ## Change the code
 
-`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v8` in `sw.js`.
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v9` in `sw.js`.
