@@ -8,5 +8,5 @@ window.STAND_CHECK_CONFIG = {
   messagingSenderId: "306050466235",
   appId: "1:306050466235:web:bca8f83ff55a16b143049e"
 };
-// Address of the alert helper (the Worker in /alerts). Empty means alerts stay hidden.
-window.STAND_CHECK_ALERTS = "";
+// Address of the alert helper (the Worker in /alerts).
+window.STAND_CHECK_ALERTS = "https://stand-check-alerts.9tsw9rwfc2.workers.dev";
