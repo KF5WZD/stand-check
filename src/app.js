@@ -6,7 +6,9 @@ import { makeStore } from './store.js';
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const MIN = 6e4, HR = 60 * MIN;
-const ls = { get: k => { try { return localStorage.getItem('cb-' + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem('cb-' + k) : localStorage.setItem('cb-' + k, v); } catch {} } };
+// Practice camps (no database) and shared camps are remembered separately.
+const PRE = window.STAND_CHECK_CONFIG?.projectId ? 'sc-' : 'cb-';
+const ls = { get: k => { try { return localStorage.getItem(PRE + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(PRE + k) : localStorage.setItem(PRE + k, v); } catch {} } };
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const rand = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => ALPHA[b % 32]).join('');
 const pretty = c => c.replace(/(.{4})(?=.)/g, '$1-');
