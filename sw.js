@@ -1,8 +1,8 @@
 // Keeps the app and map working without signal.
-const SHELL = 'shell-v4', RECENT = 'tiles-recent', MAX_RECENT = 800;
+const SHELL = 'shell-v5', RECENT = 'tiles-recent', MAX_RECENT = 800;
 const FILES = ['./', 'index.html', 'app.js', 'app.css', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png',
   'fonts/barlow-400.woff2', 'fonts/barlow-600.woff2', 'fonts/barlow-sc-700.woff2'];
-self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
+self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'no-cache' })))).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(caches.keys()
   .then(ks => Promise.all(ks.filter(k => k.startsWith('shell-') && k !== SHELL).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 const isTile = u => (u.hostname === 'gis.mississippi.edu' && u.pathname.endsWith('/export')) || u.hostname === 'basemap.nationalmap.gov';
@@ -30,7 +30,7 @@ async function tile(e) {
 async function shell(req) {
   const c = await caches.open(SHELL);
   const saved = () => c.match(req, { ignoreSearch: true });
-  const net = fetch(req).then(r => { if (r.ok) c.put(req, r.clone()); return r; });
+  const net = fetch(req.url, { cache: 'no-cache' }).then(r => { if (r.ok) c.put(req, r.clone()); return r; });
   net.catch(() => {});
   const slow = new Promise(ok => setTimeout(ok, 4000)).then(saved);
   try { return (await Promise.race([net, slow])) || await net; }
