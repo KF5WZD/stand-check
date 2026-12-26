@@ -1,1 +1,47 @@
-# stand-check
+# Stand Check
+
+A check-in and check-out board for hunting camp, with Mississippi property lines.
+
+It runs in the phone's browser and installs to the home screen on iPhone and Android. There is no app store step.
+
+## Set it up (one person, once)
+
+### 1. Make the free database
+
+1. Go to https://console.firebase.google.com, sign in with a Google account and create a project. You can turn Google Analytics off. Stay on the free Spark plan; it needs no card.
+2. Open **Authentication**, choose **Get started**, then under **Sign-in method** turn on **Anonymous**.
+3. Open **Firestore Database** and create a database in production mode. Pick a US location.
+4. On the database's **Rules** tab, replace everything with the contents of `firestore.rules`, then **Publish**. Don't skip this.
+5. Open **Project settings**, and under **Your apps** add a web app (the `</>` icon). Firebase shows a block of settings: `apiKey`, `authDomain`, `projectId` and so on.
+6. Paste those lines between the braces in `config.js`. These values are meant to be public. Your camp code is the secret.
+
+Menu names in Firebase change now and then, so look for the closest match.
+
+### 2. Put it online
+
+GitHub Pages publishes this repo at https://kf5wzd.github.io/stand-check/ from the `main` branch. Any change to `main` goes live within a few minutes.
+
+### 3. Set up the camp
+
+1. Open https://kf5wzd.github.io/stand-check/ on your phone. On iPhone, use Share, then **Add to Home Screen**, and open it from there *before* going further.
+2. Choose **Start a new camp** and make your tag.
+3. **Camp** tab: use **Find land by owner** or the map to mark every property you may hunt.
+4. Add your stands.
+5. Send the invite. Then have everyone tap **Save our land to this phone** while on Wi-Fi.
+
+## Good to know
+
+- **No live tracking.** A location is stored only when someone checks in or adds a stand.
+- **Checking in needs signal to reach the family.** Without it, the phone keeps the check-in, marks it "Not sent yet" and offers to text it instead.
+- **There are no alarms.** The board marks someone late, but nobody's phone buzzes. Someone has to look.
+- **Property lines are not a survey.** They come from the state's 2024 parcel release, built from county tax maps.
+- Anyone with the camp code can see and change the board.
+
+## Where the map comes from
+
+- Property lines and owners: Mississippi statewide parcels, August 2024 (MDEQ, MARIS, county tax offices). When a newer year is posted, change `YEAR` and `SERVICE` in `src/parcels.js` and rebuild. Properties you already marked keep their saved outline.
+- Aerial photo and topo: USGS National Map.
+
+## Change the code
+
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v2` in `sw.js`.

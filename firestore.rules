@@ -1,0 +1,17 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // A camp's 12-character code is its key. Camps can be opened by code but never listed.
+    match /camps/{camp} {
+      allow get: if request.auth != null;
+      allow create, update: if request.auth != null && camp.size() == 12
+        && request.resource.data.name is string && request.resource.data.name.size() <= 60;
+      match /{col}/{item} {
+        allow read: if request.auth != null && col in ['members', 'stands', 'land', 'checkins'];
+        allow create, update: if request.auth != null && col in ['members', 'stands', 'land', 'checkins'];
+        // The log of who went where can't be erased.
+        allow delete: if request.auth != null && col in ['members', 'stands', 'land'];
+      }
+    }
+  }
+}

@@ -1,0 +1,38 @@
+// Keeps the app and map working without signal.
+const SHELL = 'shell-v2', RECENT = 'tiles-recent', MAX_RECENT = 800;
+const FILES = ['./', 'index.html', 'app.js', 'app.css', 'config.js', 'manifest.webmanifest', 'icons/icon-192.png',
+  'fonts/barlow-400.woff2', 'fonts/barlow-600.woff2', 'fonts/barlow-sc-700.woff2'];
+self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
+self.addEventListener('activate', e => e.waitUntil(caches.keys()
+  .then(ks => Promise.all(ks.filter(k => k.startsWith('shell-') && k !== SHELL).map(k => caches.delete(k)))).then(() => self.clients.claim())));
+const isTile = u => (u.hostname === 'gis.mississippi.edu' && u.pathname.endsWith('/export')) || u.hostname === 'basemap.nationalmap.gov';
+self.addEventListener('fetch', e => {
+  if (e.request.method !== 'GET') return;
+  const u = new URL(e.request.url);
+  if (isTile(u)) e.respondWith(tile(e));
+  else if (u.origin === location.origin) e.respondWith(shell(e.request));
+});
+async function tile(e) {
+  const hit = await caches.match(e.request.url);
+  if (hit) return hit;
+  const r = await fetch(e.request);
+  if (r.ok && r.type !== 'opaque' && (r.headers.get('content-type') || '').startsWith('image/')) {
+    const copy = r.clone();
+    e.waitUntil(caches.open(RECENT).then(async c => {
+      await c.put(e.request.url, copy);
+      const keys = await c.keys();
+      if (keys.length > MAX_RECENT) await Promise.all(keys.slice(0, keys.length - MAX_RECENT).map(k => c.delete(k)));
+    }).catch(() => {}));
+  }
+  return r;
+}
+// Newest app when there is signal; saved copy after 4 seconds or with none.
+async function shell(req) {
+  const c = await caches.open(SHELL);
+  const saved = () => c.match(req, { ignoreSearch: true });
+  const net = fetch(req).then(r => { if (r.ok) c.put(req, r.clone()); return r; });
+  net.catch(() => {});
+  const slow = new Promise(ok => setTimeout(ok, 4000)).then(saved);
+  try { return (await Promise.race([net, slow])) || await net; }
+  catch { return (await saved()) || (req.mode === 'navigate' ? c.match('index.html') : Response.error()); }
+}
