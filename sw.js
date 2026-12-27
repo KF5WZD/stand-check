@@ -1,5 +1,5 @@
 // Keeps the app and map working without signal.
-const SHELL = 'shell-v21', RECENT = 'tiles-recent', MAX_RECENT = 800;
+const SHELL = 'shell-v22', RECENT = 'tiles-recent', MAX_RECENT = 800;
 const FILES = ['./', 'index.html', 'app.js', 'app.css', 'config.js', 'public-land.json', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/badge-96.png',
   'fonts/barlow-400.woff2', 'fonts/barlow-600.woff2', 'fonts/barlow-sc-700.woff2'];
 self.addEventListener('install', e => e.waitUntil(caches.open(SHELL).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'no-cache' })))).then(() => self.skipWaiting())));
@@ -29,15 +29,11 @@ async function tile(e) {
   }
   return r;
 }
-// Newest app when there is signal; saved copy after 4 seconds or with none.
+// The saved copy opens right away, signal or not. Each release is a new SHELL, fetched whole in the background.
 async function shell(req) {
   const c = await caches.open(SHELL);
-  const saved = () => c.match(req, { ignoreSearch: true });
-  const net = fetch(req.url, { cache: 'no-cache' }).then(r => { if (r.ok) c.put(req, r.clone()); return r; });
-  net.catch(() => {});
-  const slow = new Promise(ok => setTimeout(ok, 4000)).then(saved);
-  try { return (await Promise.race([net, slow])) || await net; }
-  catch { return (await saved()) || (req.mode === 'navigate' ? c.match('index.html') : Response.error()); }
+  const saved = await c.match(req, { ignoreSearch: true }) || (req.mode === 'navigate' && await c.match('index.html'));
+  return saved || fetch(req);
 }
 
 // Alerts from the helper in /alerts. iPhones require something to be shown for every one.

@@ -2,7 +2,7 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, signInAnonymously } from 'firebase/auth';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, setDoc, updateDoc, deleteDoc,
-  getDocFromServer, onSnapshot, FieldPath, deleteField, query, orderBy, limit } from 'firebase/firestore';
+  getDocFromServer, onSnapshot, enableNetwork, disableNetwork, FieldPath, deleteField, query, orderBy, limit } from 'firebase/firestore';
 
 export function makeStore(cfg, onError) {
   return cfg && cfg.projectId && cfg.apiKey ? cloud(cfg, onError) : local();
@@ -18,6 +18,8 @@ function cloud(cfg, onError) {
   const send = p => { p.catch(onError); };
   return {
     shared: true,
+    // After no signal the database waits up to a minute between tries. This makes it try again now.
+    nudge: () => disableNetwork(db).then(() => enableNetwork(db)).catch(e => console.warn(e)),
     campExists: id => inTime(signIn().then(() => getDocFromServer(doc(db, 'camps', id)))).then(s => s.exists()),
     // This phone's own id in the database. Whoever starts a camp is its first admin.
     uid: () => auth.currentUser?.uid || null,
@@ -49,7 +51,7 @@ function local() {
   addEventListener('storage', e => { if (e.key === KEY) subs.forEach(f => f()); });
   const sub = f => { subs.add(f); f(); return () => subs.delete(f); };
   return {
-    shared: false,
+    shared: false, nudge() {},
     campExists: async id => id in read(),
     uid: phone,
     createCamp: async (id, data) => { const d = read(); d[id] = { camp: { ...data, admins: { [phone()]: Date.now() } } }; write(d); },

@@ -61,6 +61,14 @@ Alabama has no statewide parcel map, so the app reads each county’s own public
 
 Left out: 16th section school land (mostly leased), military bases, city and county parks, and scattered federal farm tracts. Outlines are simplified to about 4 meters and aren’t a survey.
 
+## Scouting, trails and private spots
+
+**Check in to scout** covers anything besides hunting. It uses the same check-in record with `kind: 'scout'`, so late alerts work the same way. A recorded trail and any marked spots are kept in the phone’s own storage (`src/trail.js`) and are never sent to the database. Phones pause GPS for web apps when the screen is off, so the app holds the screen on and offers **Pocket** mode, a black screen that ignores taps. Any gap is drawn as a dashed line.
+
+## No signal
+
+The app opens from its saved copy and updates in the background. Changes made without signal are kept on the phone by Firestore and sent when the app is open with signal. iPhones don’t let a web app send anything while it’s closed.
+
 ## Admins and the change log
 
 Whoever starts a camp is its first admin. In a camp made before version 1.12, the person who runs it taps **I run this camp** on the Camp tab. A reservation can be canceled only from the phone that made it, or by an admin. Everything else is open to the whole camp, and each change is listed under **Log**, then **Changes**. The database enforces the reservation, admin and log rules, so `firestore.rules` has to be published again after this update. If a camp loses its only admin phone, delete the `admins` field on the camp’s record in the Firebase console, then claim it again.
@@ -75,4 +83,4 @@ Suggestions go to the same Worker, which emails them through [Resend](https://re
 
 ## Change the code
 
-`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v21` in `sw.js`.
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v22` in `sw.js`.
