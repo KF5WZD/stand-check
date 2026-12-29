@@ -1,8 +1,8 @@
 // Two stores with the same methods: Firestore (shared by the family) and this-phone-only.
-import { initializeApp } from 'firebase/app';
-import { getAuth, signInAnonymously } from 'firebase/auth';
+import { initializeApp, deleteApp } from 'firebase/app';
+import { getAuth, initializeAuth, inMemoryPersistence, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, linkWithCredential, EmailAuthProvider, sendPasswordResetEmail, signOut } from 'firebase/auth';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, setDoc, updateDoc, deleteDoc,
-  getDocFromServer, onSnapshot, enableNetwork, disableNetwork, FieldPath, deleteField, query, orderBy, limit } from 'firebase/firestore';
+  getDocFromServer, onSnapshot, waitForPendingWrites, enableNetwork, disableNetwork, FieldPath, deleteField, query, orderBy, limit } from 'firebase/firestore';
 
 export function makeStore(cfg, onError) {
   return cfg && cfg.projectId && cfg.apiKey ? cloud(cfg, onError) : local();
@@ -21,6 +21,24 @@ function cloud(cfg, onError) {
     // After no signal the database waits up to a minute between tries. This makes it try again now.
     nudge: () => disableNetwork(db).then(() => enableNetwork(db)).catch(e => console.warn(e)),
     campExists: id => inTime(signIn().then(() => getDocFromServer(doc(db, 'camps', id)))).then(s => s.exists()),
+    /* Logins. Until someone makes one, a phone has a nameless account of its own. Making a login keeps that same account, so nothing changes hands. */
+    logins: true,
+    account: () => { const u = auth.currentUser; return u && !u.isAnonymous ? { email: u.email } : null; },
+    onUser: cb => onAuthStateChanged(auth, cb),
+    signUp: async (email, pass) => { const u = await inTime(signIn()); await inTime(linkWithCredential(u, EmailAuthProvider.credential(email, pass))); },
+    // Checks the login first without leaving this phone's account, so handover() can pass things on while it still may.
+    async signInTo(email, pass, handover) {
+      const side = initializeApp(cfg, 'check' + Date.now()); let uid;
+      try { uid = (await inTime(signInWithEmailAndPassword(initializeAuth(side, { persistence: inMemoryPersistence }), email, pass))).user.uid; } finally { deleteApp(side).catch(() => {}); }
+      const old = auth.currentUser; if (old?.isAnonymous) { handover(uid); await Promise.race([waitForPendingWrites(db), new Promise(ok => setTimeout(ok, 6000))]); }
+      await inTime(signInWithEmailAndPassword(auth, email, pass));
+    },
+    forgot: email => inTime(sendPasswordResetEmail(auth, email)),
+    signOut: () => signOut(auth),
+    claim: (id, key) => updateDoc(doc(db, 'camps', id, 'members', key), { owner: auth.currentUser.uid }),
+    // A login's list of camps.
+    myCamps: async () => { await auth.authStateReady(); const s = await inTime(getDocFromServer(doc(db, 'users', auth.currentUser.uid))); return s.data()?.camps || {}; },
+    keepCamp: (id, name) => { const u = auth.currentUser; if (u && !u.isAnonymous) setDoc(doc(db, 'users', u.uid), { camps: { [id]: name === null ? deleteField() : { name, at: Date.now() } } }, { merge: true }).catch(e => console.warn(e)); },
     // This phone's own id in the database. Whoever starts a camp is its first admin.
     uid: () => auth.currentUser?.uid || null,
     createCamp: (id, data) => inTime(signIn().then(u => setDoc(doc(db, 'camps', id), { ...data, admins: { [u.uid]: Date.now() } }))),
@@ -51,7 +69,7 @@ function local() {
   addEventListener('storage', e => { if (e.key === KEY) subs.forEach(f => f()); });
   const sub = f => { subs.add(f); f(); return () => subs.delete(f); };
   return {
-    shared: false, nudge() {},
+    shared: false, logins: false, nudge() {}, account: () => null, onUser() {}, keepCamp() {},
     campExists: async id => id in read(),
     uid: phone,
     createCamp: async (id, data) => { const d = read(); d[id] = { camp: { ...data, admins: { [phone()]: Date.now() } } }; write(d); },

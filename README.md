@@ -69,9 +69,15 @@ Left out: 16th section school land (mostly leased), military bases, city and cou
 
 The app opens from its saved copy and updates in the background. Changes made without signal are kept on the phone by Firestore and sent when the app is open with signal. iPhones don’t let a web app send anything while it’s closed.
 
+## Logins
+
+Logins use Firebase email and password (**Authentication**, **Sign-in method**, **Email/Password**). Email links and Google sign-in don’t come back to an iPhone home-screen app reliably. A phone without a login has an anonymous account, and making a login attaches to that same account, so reservations and admin rights stay put. The first login to use a name in a camp becomes its `owner`, and the rules stop anyone else from using or changing it. An admin can take a login off a name if someone gets locked out. `users/{login}` lists the camps a login belongs to and only that login can read it.
+
+A check-in’s times can be fixed for a week by that person, whoever checked them in, or an admin. Each fix goes in the change log. The due time and late alerts aren’t affected.
+
 ## Admins and the change log
 
-Whoever starts a camp is its first admin. In a camp made before version 1.12, the person who runs it taps **I run this camp** on the Camp tab. A reservation can be canceled only from the phone that made it, or by an admin. Everything else is open to the whole camp, and each change is listed under **Log**, then **Changes**. The database enforces the reservation, admin and log rules, so `firestore.rules` has to be published again after this update. If a camp loses its only admin phone, delete the `admins` field on the camp’s record in the Firebase console, then claim it again.
+Whoever starts a camp is its first admin. In a camp made before version 1.12, the person who runs it taps **I run this camp** on the Camp tab. A reservation can be canceled only by the person who made it, or by an admin. Everything else is open to the whole camp, and each change is listed under **Log**, then **Changes**. The database enforces the reservation, admin and log rules, so `firestore.rules` has to be published again after this update. If a camp loses its only admin phone, delete the `admins` field on the camp’s record in the Firebase console, then claim it again.
 
 ## Phone alerts
 
@@ -83,4 +89,4 @@ Suggestions go to the same Worker, which emails them through [Resend](https://re
 
 ## Change the code
 
-`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v22` in `sw.js`.
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v23` in `sw.js`.

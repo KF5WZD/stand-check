@@ -6,6 +6,7 @@ service cloud.firestore {
       function signedIn() { return request.auth != null; }
       function nameOk() { return request.resource.data.name is string && request.resource.data.name.size() <= 60; }
       function justMe(list) { return list.keys().hasOnly([request.auth.uid]); }
+      function hasLogin() { return request.auth.token.get('email', '') != ''; }
       function isAdmin() { return request.auth.uid in get(/databases/$(database)/documents/camps/$(camp)).data.get('admins', {}); }
 
       allow get: if signedIn();
@@ -17,15 +18,41 @@ service cloud.firestore {
         || (request.auth.uid in resource.data.get('admins', {}) && request.resource.data.get('admins', {}).size() > 0)
         || (resource.data.get('admins', {}).size() == 0 && justMe(request.resource.data.get('admins', {}))));
 
-      match /{col}/{item} {
-        allow read: if signedIn() && col in ['members', 'land', 'checkins'];
-        allow create, update: if signedIn() && col in ['members', 'land', 'checkins'];
+      match /land/{item} {
+        allow read, write: if signedIn();
+      }
+
+      match /members/{person} {
+        // A name with a login belongs to that login. Only they or an admin can change it, and an admin can release it.
+        function holder(d) { return d.get('owner', ''); }
+        function keeps() { return holder(request.resource.data) == holder(resource.data); }
+        allow read: if signedIn();
+        allow create: if signedIn() && (holder(request.resource.data) == '' || (holder(request.resource.data) == request.auth.uid && hasLogin()));
+        allow update: if signedIn() && (
+          (holder(resource.data) == '' && (keeps() || (holder(request.resource.data) == request.auth.uid && hasLogin())))
+          || ((holder(resource.data) == request.auth.uid || isAdmin()) && (keeps() || holder(request.resource.data) == '')));
+        allow delete: if signedIn() && (holder(resource.data) in ['', request.auth.uid] || isAdmin());
+      }
+
+      match /checkins/{item} {
+        // Anyone can check anyone out or give them more time. That's for safety.
+        // Fixing a time that's already set is only for the person, whoever checked them in, or an admin.
+        function holderOf(id) { return exists(/databases/$(database)/documents/camps/$(camp)/members/$(id)) ? get(/databases/$(database)/documents/camps/$(camp)/members/$(id)).data.get('owner', '') : ''; }
+        function mayFix() {
+          let made = resource.data.get('uid', ''); let holder = holderOf(resource.data.memberId);
+          return made == request.auth.uid || holder == request.auth.uid || (made == '' && holder == '') || isAdmin();
+        }
+        function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+        allow read: if signedIn();
+        allow create: if signedIn() && request.resource.data.get('uid', request.auth.uid) == request.auth.uid;
         // The log of who went where can't be erased.
-        allow delete: if signedIn() && col in ['members', 'land'];
+        allow update: if signedIn() && !changed().hasAny(['memberId', 'name', 'uid']) && (
+          (!changed().hasAny(['inAt', 'edited', 'madeAt']) && (!changed().hasAny(['outAt']) || resource.data.get('outAt', null) == null))
+          || mayFix());
       }
 
       match /stands/{stand} {
-        // A reservation can be changed or canceled only from the phone that made it, or by an admin.
+        // A reservation can be changed or canceled only by the phone or login that made it, or by an admin.
         // Ones that are over, or that were made before phones were recorded, are open to anyone.
         function mine(r) { return !('uid' in r) || r.uid == request.auth.uid || r.to < request.time.toMillis(); }
         function reservationsSafe() {
@@ -47,6 +74,11 @@ service cloud.firestore {
         allow create: if signedIn() && request.resource.data.uid == request.auth.uid
           && request.resource.data.at is number && request.resource.data.text is string && request.resource.data.text.size() <= 300;
       }
+    }
+
+    // Which camps a login belongs to, so signing in on a new phone brings them back. Only that login can see it.
+    match /users/{user} {
+      allow read, write: if request.auth != null && request.auth.uid == user;
     }
   }
 }

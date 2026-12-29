@@ -198,3 +198,5 @@ input:not([type=radio]):not([type=checkbox]),select{width:100%;min-height:50px;p
 .spot span{position:absolute;left:50%;top:29px;transform:translateX(-50%);white-space:nowrap;font:600 13px/1.2 Barlow,sans-serif;color:#fff;background:#1F5FCC;padding:1px 6px;border-radius:3px}.dots .spot span{display:none}
 #pocket{position:fixed;inset:0;z-index:5000;background:#000;color:#6E6E6E;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;font-size:20px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}#pocket.hold{color:#fff}
 .trio{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.trio .btn{padding:8px 4px}
+.tag .acts .btn{white-space:nowrap}
+label small.soft{font-weight:400}
