@@ -75,6 +75,10 @@ Logins use Firebase email and password (**Authentication**, **Sign-in method**, 
 
 A check-in’s times can be fixed for a week by that person, whoever checked them in, or an admin. Each fix goes in the change log. The due time and late alerts aren’t affected.
 
+## Blocking and approval
+
+An admin can block a person from **Camp**, **People**, **Edit**. The camp record then holds `blocked` (never allowed in) and `crew` (the phones and logins that are), and the rules check both on every read and write. Someone not on the list can only leave a request, which admins see on the board. Without `crew`, anyone with the code gets in, as before. The alert helper’s own id has to be on `crew` too, and the app adds it. The helper drops blocked phones before it sends anything.
+
 ## Admins and the change log
 
 Whoever starts a camp is its first admin. In a camp made before version 1.12, the person who runs it taps **I run this camp** on the Camp tab. A reservation can be canceled only by the person who made it, or by an admin. Everything else is open to the whole camp, and each change is listed under **Log**, then **Changes**. The database enforces the reservation, admin and log rules, so `firestore.rules` has to be published again after this update. If a camp loses its only admin phone, delete the `admins` field on the camp’s record in the Firebase console, then claim it again.
@@ -89,4 +93,4 @@ Suggestions go to the same Worker, which emails them through [Resend](https://re
 
 ## Change the code
 
-`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v24` in `sw.js`.
+`npm install`, edit `src/`, then `npm run build`. The built files (`app.js`, `app.css`) sit at the top of the repo because GitHub Pages serves them from there. With each release, raise the number in `shell-v25` in `sw.js`.

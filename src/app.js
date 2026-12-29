@@ -11,14 +11,14 @@ import { TYPES, iconOf, labelOf, autoName, groupOf, wordFor, tally } from './sta
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const VERSION = '1.14.1', MIN = 6e4, HR = 60 * MIN;
+const VERSION = '1.15.0', MIN = 6e4, HR = 60 * MIN;
 // Practice camps (no database) and shared camps are remembered separately.
 const PRE = window.STAND_CHECK_CONFIG?.projectId ? 'sc-' : 'cb-';
 const ls = { get: k => { try { return localStorage.getItem(PRE + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(PRE + k) : localStorage.setItem(PRE + k, v); } catch {} } };
 const ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const rand = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => ALPHA[b % 32]).join('');
 const pretty = c => c.replace(/(.{4})(?=.)/g, '$1-');
-const S = { camp: {}, members: [], stands: [], land: [], checkins: [], changes: [], logKind: 'hunts', stale: false, tab: 'board', fix: null, mode: null, loaded: new Set() };
+const S = { camp: {}, members: [], stands: [], land: [], checkins: [], changes: [], requests: [], logKind: 'hunts', stale: false, tab: 'board', fix: null, mode: null, loaded: new Set() };
 let campId = ls.get('camp'), me = ls.get('me'), subs = [];
 // Every camp this phone belongs to: { id, name, me: which tag is mine there, in: am I checked in there }.
 let camps = []; try { camps = JSON.parse(ls.get('camps')) || []; } catch {}
@@ -60,7 +60,64 @@ function claimName() {
   if (!mineToUse(m)) { setMe(null); draw(); if (!sheet.open || !sheet.querySelector('[data-form=login]')) whoSheet(m); return; }
   if (claimed === campId + me + u) return; claimed = campId + me + u;
   if (store.account()) { if (!m.owner) store.claim(campId, m.id).then(() => note('protected their name with a login')).catch(e => console.warn(e)); store.keepCamp(campId, S.camp.name || here()?.name || ''); }
-  else if (!m.phones?.[u]) store.entry(campId, 'members', me, 'phones', u, Date.now());
+  else if (!m.phones?.[u] || S.members.some(x => x !== m && x.phones?.[u] > m.phones[u])) store.entry(campId, 'members', me, 'phones', u, Date.now());
+}
+/* ---------- who's in the camp ----------
+   camp.blocked = { id: { name, at } } never gets in. camp.crew = { id: at }, when it's there, lists everyone who does; anyone else has to ask. */
+const access = () => { const u = store.uid(), c = S.camp; return !u ? 'in' : u in (c.blocked || {}) ? 'blocked' : c.crew && !(u in c.crew) && !(u in admins()) ? 'ask' : 'in'; };
+// The phones and logins behind one name. A phone that has used two names counts for the one it used last.
+function phonesFor(m) {
+  if (m.owner) return [m.owner, ...Object.keys(m.phones || {}).filter(u => u !== m.owner && lastName(u) === m)];
+  return Object.keys(m.phones || {}).filter(u => lastName(u) === m);
+}
+const lastName = u => S.members.find(m => m.owner === u) || S.members.filter(m => m.phones?.[u]).sort((a, b) => b.phones[u] - a.phones[u])[0];
+// Names we have no phone for. Often kids, but it could be someone who hasn't opened the app lately.
+const strangers = m0 => { const n = S.members.filter(m => m !== m0 && !phonesFor(m).length).map(m => m.name); return n.length ? ` There’s no phone on record for ${n.join(', ')}. If they use the app themselves, they’ll have to ask once.` : ''; };
+async function crewNow(without = []) {
+  const crew = {}, now = Date.now(); for (const m of S.members) for (const u of phonesFor(m)) crew[u] = now; for (const u in admins()) crew[u] = now;
+  if (alertsOn) { const h = await alerts.helper().catch(() => null); if (h) crew[h] = now; }
+  for (const u of [...without, ...Object.keys(S.camp.blocked || {})]) delete crew[u]; return crew;
+}
+async function blockThem(ids, name, m) {
+  const now = Date.now(), pairs = ids.map(u => [['blocked', u], { name, at: now }]);
+  if (S.camp.crew) ids.forEach(u => u in S.camp.crew && pairs.push([['crew', u], null])); else pairs.push([['crew'], await crewNow(ids)]);
+  await store.setCamp(campId, pairs);
+  ids.forEach(u => S.requests.some(q => q.id === u) && store.remove(campId, 'requests', u));
+  if (m) { for (const s of S.stands) for (const [id, r] of Object.entries(s.res || {})) if (r.memberId === m.id || ids.includes(r.uid)) r.to > now ? setBook(s.id, id, null) : store.entry(campId, 'stands', s.id, 'res', id, null); drop('members', m.id); }
+  note(`blocked ${name} from the camp`);
+}
+// Admins see who's asking. If the database refuses, the new rules haven't been published yet.
+let asksFor = null; function watchAsks() {
+  if (!isAdmin() || asksFor === campId) return; asksFor = campId;
+  subs.push(store.watch(campId, 'requests', async (rows, fromCache) => { S.requests = rows.sort((a, b) => a.at - b.at); if (!fromCache) S.guardOk = true; draw();
+    if (S.guardOk && S.camp.crew && alertsOn && !S.helped) { S.helped = true; const h = await alerts.helper().catch(() => null); if (h && S.camp.crew && !(h in S.camp.crew)) store.setCamp(campId, [[['crew', h], Date.now()]]).catch(e => console.warn(e)); }
+  }, e => { console.warn(e); S.guardOk = false; }));
+}
+const askNote = () => isAdmin() ? S.requests.map(q => `<div class="note"><p><b>${esc(q.name)} wants to join.</b> ${q.phone ? `Their number is <a href="tel:${esc(q.phone.replace(/[^\d+]/g, ''))}">${esc(q.phone)}</a>. ` : ''}Asked ${when(q.at)}. Anyone can type any name, so make sure it’s really them.</p><div class="acts"><button class="btn main" data-act="letin" data-id="${q.id}">Let them in</button><button class="btn" data-act="notin" data-id="${q.id}">No</button><button class="btn" data-act="blockask" data-id="${q.id}">Block</button></div></div>`).join('') : '';
+function joinView() {
+  const on = !!S.camp.crew, out = Object.entries(S.camp.blocked || {}), names = [...new Set(out.map(([, b]) => b.name))];
+  if (!isAdmin()) return on ? '<section><h2>Who can join</h2><p>New people and new phones need an admin’s OK.</p></section>' : '';
+  return `<section><h2>Who can join</h2><p style="margin-bottom:10px">${on ? 'New people and new phones need an admin’s OK. You’ll see them on the board when they ask.' : 'Anyone with the camp code can join. To block someone, tap Edit by their name under People.'}</p><button class="btn" data-act="${on ? 'openup' : 'lockup'}">${on ? 'Let anyone with the code join' : 'Require an OK for new people'}</button>
+   ${names.length ? `<h3 style="font-size:19px;margin:16px 0 8px">Blocked</h3><ul class="rows">${names.map(n => `<li><div class="grow"><b>${esc(n)}</b></div><button class="btn" data-act="unblock" data-n="${esc(n)}">Unblock</button></li>`).join('')}</ul>` : ''}</section>`;
+}
+// Stops the camp from showing when this phone isn't allowed in.
+function gate() {
+  const a = access(); if (a === 'in') { if (S.gate === 'ask') location.reload(); return; } if (S.gate === a) return; S.gate = a;
+  if (a === 'blocked') return thrownOut();
+  if (sheet.open) closeSheet(); $('#app').classList.add('solo'); $('#nav').hidden = true; $('#mapui').hidden = true; $('#panel').hidden = false; $('#panel').shown = null; $('#title').textContent = S.camp.name || 'Stand Check'; $('#sub').textContent = ''; askScreen();
+}
+function askScreen() {
+  const sent = +ls.get('asked-' + campId), others = camps.filter(c => c.id !== campId);
+  $('#panel').innerHTML = `<div class="start"><div><h2>${sent ? 'Waiting for an OK' : `Ask to join ${esc(S.camp.name || 'this camp')}`}</h2><p>${sent ? `You asked ${when(sent)}. This opens by itself as soon as an admin lets you in. If it’s taking a while, give them a call.` : 'An admin has to OK each new person and each new phone.'}</p></div>
+   <form data-form="askin" class="stack">${field('Your name', 'name', `value="${esc(ls.get('askname'))}" maxlength="40" autocomplete="name" required`)}${field('Mobile number (so they know it’s you)', 'phone', `type="tel" value="${esc(ls.get('askphone'))}" maxlength="20" autocomplete="tel"`)}<p class="err"></p><button class="btn ${sent ? '' : 'go big'}">${sent ? 'Ask again' : 'Ask to join'}</button></form>
+   ${store.logins && !store.account() ? '<button class="btn" data-act="login" data-t="in">I have a login for this camp</button>' : ''}
+   ${others.length ? `<div><h3 style="font-size:23px;margin-bottom:10px">Your other camps</h3><ul class="rows">${others.map(c => `<li><div class="grow"><b>${esc(c.name || pretty(c.id))}</b></div><button class="btn" data-act="switch" data-id="${c.id}">Open</button></li>`).join('')}</ul></div>` : ''}<button class="btn" data-act="notjoining">Take this camp off my phone</button></div>`;
+}
+function forget(id) { camps = camps.filter(c => c.id !== id); saveCamps(); for (const k of ['offline-', 'seen-', 'drafts-', 'wx-', 'alerts-', 'alertmark-', 'bookq-', 'noready-', 'asked-']) ls.set(k + id, null); ls.set('camp', null); ls.set('me', null); }
+async function thrownOut() {
+  const id = campId, name = S.camp.name || 'that camp'; if (trail.now()) trail.stop(); subs.forEach(f => f()); subs = []; campId = null;
+  S.members = []; S.stands = []; S.land = []; S.checkins = []; store.keepCamp(id, null); if (alertsOn) alerts.turnOff(id).catch(() => {}); forget(id); ls.set('notice', `You can’t open ${name} any more. An admin there blocked this phone or login. If that’s a mistake, call them.`);
+  $('#panel').innerHTML = '<div class="start"><h2>One moment</h2></div>'; await store.wipe(); location.reload();
 }
 const mayCancel = r => isAdmin() || (r.uid ? r.uid === store.uid() : r.by === me || r.memberId === me);
 const mayFix = c => { const u = store.uid(), m = member(c.memberId); return isAdmin() || (!!u && (c.uid === u || m?.owner === u)) || (!m?.owner && c.memberId === me && (!c.uid || c.uid === u)); };
@@ -99,7 +156,8 @@ function startScreen() {
   const ios = /iP(hone|ad|od)/.test(navigator.userAgent) && !navigator.standalone;
   $('#app').classList.add('solo'); $('#nav').hidden = true; $('#mapui').hidden = true;
   $('#panel').hidden = false;
-  $('#panel').innerHTML = `<div class="start">${camps.length ? `<div><h3 style="font-size:23px;margin-bottom:10px">Your camps</h3>${campList()}</div>` : ''}
+  const notice = ls.get('notice'); if (notice) setTimeout(() => ls.set('notice', null), 1500);
+  $('#panel').innerHTML = `<div class="start">${notice ? `<p class="note"><b>${esc(notice)}</b></p>` : ''}${camps.length ? `<div><h3 style="font-size:23px;margin-bottom:10px">Your camps</h3>${campList()}</div>` : ''}
     <div><h2>Who’s in the woods, and where</h2><p>Hang your tag when you head out. Pull it when you’re back. The family sees the same board.</p></div>
     ${store.shared ? '' : '<p class="note">Try-out mode: this board stays on this phone. To share it with the family, connect the free database (see README).</p>'}
     ${ios ? `<p class="note">On iPhone, first tap Share, then “Add to Home Screen”, and open Stand Check from there. ${code ? `You’ll type this code: <b>${esc(pretty(code))}</b>` : ''}</p>` : ''}
@@ -142,7 +200,8 @@ function setCamp(id) {
   campId = id; ls.set('camp', id); history.replaceState(null, '', location.pathname + location.search); S.loaded.clear();
   subs.forEach(f => f()); subs = [];
   $('#app').classList.remove('solo'); $('#nav').hidden = false; $('#mapui').hidden = false; map.invalidateSize();
-  subs.push(store.watchCamp(id, d => { S.camp = d; const c = here(); if (c && d.name && c.name !== d.name) { c.name = d.name; saveCamps(); } draw(); }));
+  S.camp = {}; S.gate = null; S.requests = []; asksFor = null;
+  subs.push(store.watchCamp(id, d => { S.camp = d; const c = here(); if (c && d.name && c.name !== d.name) { c.name = d.name; saveCamps(); } gate(); if (S.gate) return; watchAsks(); draw(); }));
   for (const col of ['members', 'stands', 'land', 'checkins']) subs.push(store.watch(id, col, (rows, fromCache) => {
     if (col === 'members') rows.sort((a, b) => a.name.localeCompare(b.name));
     if (col === 'stands') rows.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -151,8 +210,8 @@ function setCamp(id) {
     if (col === 'checkins') { S.stale = fromCache; if (!fromCache) ls.set('seen-' + campId, Date.now()); }
     draw(); if (col !== 'members') drawMap(); if (col === 'land') firstView();
     if (col === 'checkins') reportChanges(); if (col === 'stands') reportBooks();
-    if (col === 'members') { S.fresh = !fromCache; if (S.fresh) claimName(); }
-  }));
+    if (col === 'members') { S.fresh = !fromCache; if (S.fresh && !S.gate) claimName(); }
+  }, e => { console.warn(e); if (e.code === 'permission-denied') setTimeout(() => S.gate || !campId || toast('The camp wouldn’t open. Close Stand Check and open it again.'), 4000); else toast('Something didn’t load: ' + (e.message || e)); }));
   trail.open(id); if (trail.now()) { S.watch = true; startGps(); }
   S.changes = []; S.noChanges = false;
   subs.push(store.watch(id, 'changes', rows => { S.changes = rows; draw(); }, e => { console.warn(e); S.noChanges = true; draw(); }));
@@ -161,7 +220,7 @@ function setCamp(id) {
 
 /* ---------- panels ---------- */
 function draw() {
-  if (!campId) return; watchSending();
+  if (!campId || S.gate) return; watchSending();
   const out = active(), late = out.filter(c => c.dueAt < Date.now()).length, mineIn = out.some(c => c.memberId === me), h = here();
   if (h && S.loaded.has('checkins') && !!h.in !== mineIn) { h.in = mineIn; saveCamps(); }
   $('#title').textContent = S.camp.name || 'Stand Check';
@@ -199,7 +258,7 @@ function boardView() {
      ${c.lat != null ? `<button class="btn" data-act="show" data-lat="${c.lat}" data-lng="${c.lng}">Show on map</button>` : ''}</div></li>`; };
   const soon = booked().filter(r => r.from < new Date().setHours(48, 0, 0, 0));
   const last = id => S.checkins.find(c => c.memberId === id && c.outAt);
-  return `<div class="sticky">${mine ? `<button class="btn main big" data-act="out">Check out, I’m out of the woods</button>` : `<button class="btn go big" data-act="in">Check in to hunt</button><button class="btn main scout" data-act="scout">Check in to scout</button>`}</div>${camps.filter(c => c.in && c.id !== campId).map(c => `<p class="note"><b>You’re still checked in at ${esc(c.name || 'another camp')}.</b><br><button class="btn" style="margin-top:8px" data-act="switch" data-id="${c.id}">Open that camp</button></p>`).join('')}${signalNote()}${loginNote()}${readyNote()}
+  return `<div class="sticky">${mine ? `<button class="btn main big" data-act="out">Check out, I’m out of the woods</button>` : `<button class="btn go big" data-act="in">Check in to hunt</button><button class="btn main scout" data-act="scout">Check in to scout</button>`}</div>${camps.filter(c => c.in && c.id !== campId).map(c => `<p class="note"><b>You’re still checked in at ${esc(c.name || 'another camp')}.</b><br><button class="btn" style="margin-top:8px" data-act="switch" data-id="${c.id}">Open that camp</button></p>`).join('')}${askNote()}${signalNote()}${loginNote()}${readyNote()}
    <section><h2>In the woods</h2>${out.length ? `<ul class="tags">${out.sort((a, b) => a.dueAt - b.dueAt).map(tag).join('')}</ul>` : '<p class="empty">Nobody is checked in.</p>'}</section>
    ${soon.length ? `<section><h2>Reserved</h2>${bookedList(soon)}</section>` : ''}
    ${home.length ? `<section><h2>Out of the woods</h2><ul class="tags home">${home.map(m => { const l = last(m.id); return `<li class="tag"><p class="name">${esc(m.name)}</p>${l && sameDay(l.outAt, now) ? `<small>Out at ${clock(l.outAt)}</small>${m.id === me && mayFixNow(l) ? `<br><button class="btn" style="margin-top:8px" data-act="fix" data-id="${l.id}">Fix times</button>` : ''}` : ''}</li>`; }).join('')}</ul></section>` : ''}`;
@@ -263,7 +322,7 @@ document.addEventListener('change', e => { const k = e.target.dataset?.alert; if
 async function refreshAlerts() {
   const p = alertsOn && me && alertPrefs(); if (!p || alerts.blocked() || !navigator.onLine) return;
   const s = await alerts.current().catch(() => null), mark = `${s?.endpoint}|${me}|${new Date().toDateString()}`; if (ls.get('alertmark-' + campId) === mark) return;
-  try { const end = await alerts.signUp(campId, me, p); ls.set('alertmark-' + campId, `${end}|${me}|${new Date().toDateString()}`); } catch (e) { console.warn(e); }
+  try { const end = await alerts.signUp(campId, me, p, store.token); ls.set('alertmark-' + campId, `${end}|${me}|${new Date().toDateString()}`); } catch (e) { console.warn(e); }
 }
 // Once a change of mine has reached the database, tell the helper. Keeps trying until it answers.
 async function reportChanges() {
@@ -361,7 +420,7 @@ function standsView() {
 }
 function adminView() {
   const list = S.members.filter(isAdminName), any = Object.keys(admins()).length;
-  const about = '<p class="soft" style="margin-top:8px">Admins can cancel anyone’s reservation, fix anyone’s times and choose the other admins. Everything else is open to the whole camp and listed in the Log.</p>';
+  const about = '<p class="soft" style="margin-top:8px">Admins can block people, cancel anyone’s reservation, fix anyone’s times and choose the other admins. Everything else is open to the whole camp and listed in the Log.</p>';
   if (!any) return `<p style="margin-bottom:10px">This camp has no admin yet. Whoever runs it should claim it from their own phone.</p><button class="btn main" data-act="claim">I run this camp</button>${about}`;
   return `<p>${list.length ? esc(list.map(m => m.name).join(', ')) : 'The admin isn’t on the list of people.'}</p>${isAdmin() ? `${list.length < 2 ? '<p class="note" style="margin:10px 0">Name a second admin, so a lost phone doesn’t leave the camp without one.</p>' : ''}<button class="btn" style="margin-top:10px" data-act="adminsheet">Choose admins</button>` : ''}${about}`;
 }
@@ -369,7 +428,7 @@ function adminSheet() {
   const row = m => { const on = isAdminName(m);
     const btn = on ? (m.id === me ? '' : `<button class="btn" data-act="rmadmin" data-id="${m.id}">Remove</button>`) : m.owner || !store.logins ? `<button class="btn" data-act="mkadmin" data-id="${m.id}">Make admin</button>` : '';
     return `<li><div><b>${esc(m.name)}${m.id === me ? ' (you)' : ''}</b><small>${on ? 'Admin' : m.owner || !store.logins ? 'Not an admin' : 'Needs to make a login first'}</small></div>${btn}</li>`; };
-  openSheet('Choose admins', `<div class="stack"><p>Admins can cancel anyone’s reservation, fix anyone’s times and choose other admins.</p><ul class="rows">${S.members.map(row).join('')}</ul><button class="btn" data-act="close">Close</button></div>`);
+  openSheet('Choose admins', `<div class="stack"><p>Admins can block people, cancel anyone’s reservation, fix anyone’s times and choose other admins.</p><ul class="rows">${S.members.map(row).join('')}</ul><button class="btn" data-act="close">Close</button></div>`);
 }
 function campView() {
   const total = S.land.reduce((a, l) => a + (l.acres || 0), 0), saved = JSON.parse(ls.get('offline-' + campId) || 'null');
@@ -384,6 +443,7 @@ function campView() {
   <section><h2>Map without signal</h2><p style="margin-bottom:10px">${saved ? `Saved on this phone ${new Date(saved.at).toLocaleDateString()}.` : 'Do this on Wi-Fi before you leave the house. Each phone saves its own copy.'}</p><button class="btn ${saved ? '' : 'main'}" data-act="save" ${S.land.length || S.stands.length ? '' : 'disabled'}>${saved ? 'Save it again' : 'Save our land to this phone'}</button>${S.land.length || S.stands.length ? '' : '<p class="soft">Add your land first.</p>'}</section>
   <section><h2>Google Earth</h2><p style="margin-bottom:10px">Save your land, stands, feeders and cameras as a file you can open in Google Earth. Anyone you send it to can see where they all are.</p><button class="btn" data-act="kml" ${S.land.length || S.stands.length ? '' : 'disabled'}>Save a Google Earth file</button></section>
   <section><h2>Admins</h2>${adminView()}</section>
+  ${joinView()}
   <section><h2>People</h2><ul class="rows">${S.members.map(m => row(esc(m.name) + (m.id === me ? ' (you)' : ''), [isAdminName(m) ? 'Admin' : '', m.owner ? 'Has a login' : '', esc(m.phone)].filter(Boolean).join(', '), `<button class="btn" data-act="person" data-id="${m.id}">Edit</button>`)).join('')}</ul><button class="btn" data-act="person">Add someone without a phone</button></section>
   ${alertsOn ? `<section><h2>Suggestion box</h2><p style="margin-bottom:10px">Have an idea, or did something not work? Tell Chris, who runs Stand Check.</p><button class="btn main" data-act="idea">Make a suggestion</button></section>` : ''}
   <section><h2>About the property lines</h2><p>Mississippi lines come from the ${YEAR} statewide parcel map, built from county tax maps. Alabama lines come from each county’s own map, and ${ALABAMA.filter(c => c.url).length} of its ${ALABAMA.length} counties are covered so far. They can be out of date or off by many yards, and they are not a survey. Go by the posted lines, and ask the landowner when it’s close.</p><p style="margin-top:8px">The camp sees a location only when someone checks in or adds something to the map. If you record a trail, it stays on your phone and is never sent.</p></section>
@@ -704,7 +764,7 @@ function leavePlacing(tab) {
 }
 function personSheet(id) { const m = member(id);
   if (m && !mineToUse(m) && !isAdmin()) return openSheet(m.name, `<div class="stack"><p>${esc(m.name)} has a login, so only ${esc(m.name)} or a camp admin can change this.</p><button class="btn main" data-act="close">OK</button></div>`);
-  openSheet(m ? m.name : 'Add someone', `<form data-form="person" data-id="${id || ''}">${m ? '' : '<p>For kids or anyone without the app. You can check them in and out from your phone.</p>'}${field('Name', 'name', `value="${esc(m?.name)}" maxlength="40" required`)}${field('Mobile number (optional)', 'phone', `type="tel" value="${esc(m?.phone)}" maxlength="20"`)}<button class="btn main big">Save</button>${m && id !== me ? `<button type="button" class="btn bad" data-act="dropperson" data-id="${id}">Remove from the board</button>` : ''}${m && m.owner && !mineToUse(m) ? `<button type="button" class="btn" data-act="release" data-id="${id}">Take the login off this name</button>` : ''}<button type="button" class="btn" data-act="close">Cancel</button></form>`); }
+  openSheet(m ? m.name : 'Add someone', `<form data-form="person" data-id="${id || ''}">${m ? '' : '<p>For kids or anyone without the app. You can check them in and out from your phone.</p>'}${field('Name', 'name', `value="${esc(m?.name)}" maxlength="40" required`)}${field('Mobile number (optional)', 'phone', `type="tel" value="${esc(m?.phone)}" maxlength="20"`)}<button class="btn main big">Save</button>${m && id !== me ? `<button type="button" class="btn bad" data-act="dropperson" data-id="${id}">Remove from the board</button>` : ''}${m && m.owner && !mineToUse(m) ? `<button type="button" class="btn" data-act="release" data-id="${id}">Take the login off this name</button>` : ''}${m && id !== me && isAdmin() && !isAdminName(m) ? `<button type="button" class="btn bad" data-act="block" data-id="${id}">Block from this camp</button>` : ''}<button type="button" class="btn" data-act="close">Cancel</button></form>`); }
 function textBody(c) { return `${c.name} checked in${c.kind === 'scout' ? '' : ' to hunt'}: ${c.place}. Out by ${when(c.dueAt)}.${c.lat == null ? '' : ` https://maps.google.com/?q=${c.lat.toFixed(5)},${c.lng.toFixed(5)}`}${c.note ? ' ' + c.note : ''}`; }
 async function saveOffline() {
   const b = pad(campBounds(), .75), keepKind = kind === 'topo' ? 'topo' : 'photo'; let urls = [], top = 17; const vecs = new Map(); // OpenStreetMap doesn't allow saving areas.
@@ -758,14 +818,25 @@ const acts = {
   signout: () => { if (waiting()) return toast('Some changes haven’t been sent yet. Get signal first, then sign out.'); ask('Sign out on this phone?', 'Your name stays protected. You’ll need your email and password to use it here again.', 'Sign out', async () => { try { if (alertsOn && alertPrefs()) await alerts.turnOff(campId).catch(() => {}); ls.set('alerts-' + campId, null); await store.signOut(); camps.forEach(c => c.me = null); saveCamps(); ls.set('me', null); location.reload(); } catch (e) { toast('That didn’t work. Try again.'); } }); },
   release: d => { const m = member(d.id); ask(`Take the login off ${m.name}?`, `Do this only if ${m.name} lost their login and can’t reset the password. Anyone in camp can use the name until a new login takes it.`, 'Take it off', () => { patch('members', m.id, { owner: '', phones: {} }); if (m.owner in admins()) store.admin(campId, m.owner, false); note(`took the login off ${m.name}`); }, true); },
   fix: d => fixSheet(d.id),
+  block: d => { const m = member(d.id), ids = phonesFor(m).filter(u => !(u in admins()) && u !== store.uid());
+    if (!ready()) return; if (active().some(c => c.memberId === m.id)) return openSheet(`${m.name} is in the woods`, `<div class="stack"><p>Make sure ${esc(m.name)} is out and safe, and check them out. Then you can block them.</p><button class="btn main" data-act="close">OK</button></div>`);
+    if (!ids.length) return openSheet('No phone to block', `<div class="stack"><p>No phone we know of has used the name ${esc(m.name)}. You can remove the name instead, and require an OK for new people under “Who can join”.</p><button class="btn main" data-act="close">OK</button></div>`);
+    ask(`Block ${m.name}?`, `${m.name} loses this camp the next time their phone has signal. Their name comes off the board and their reservations are canceled. Past check-ins stay in the Log.${S.camp.crew ? '' : ' From now on, new people and new phones need an admin’s OK, so they can’t come back as someone else.' + strangers(m)}`, `Block ${m.name}`, () => working(() => blockThem(ids, m.name, m), `${m.name} is blocked`), true); },
+  blockask: d => { const q = S.requests.find(q => q.id === d.id); ask(`Block ${q.name}?`, 'That phone or login can’t ask again.', 'Block', () => working(() => blockThem([q.id], q.name), `${q.name} is blocked`), true); },
+  letin: d => { const q = S.requests.find(q => q.id === d.id); working(async () => { if (S.camp.crew) await store.setCamp(campId, [[['crew', q.id], Date.now()]]); store.remove(campId, 'requests', q.id); note(`let ${q.name} into the camp`); }, `${q.name} is in`); },
+  notin: d => { const q = S.requests.find(q => q.id === d.id); store.remove(campId, 'requests', q.id); toast(`${q.name} wasn’t let in`); },
+  unblock: d => ask(`Unblock ${d.n}?`, `${d.n} can use the code again${S.camp.crew ? ', but still needs your OK to get in' : ''}.`, 'Unblock', () => working(async () => { await store.setCamp(campId, Object.entries(S.camp.blocked || {}).filter(([, b]) => b.name === d.n).map(([u]) => [['blocked', u], null])); note(`unblocked ${d.n}`); }, `${d.n} is unblocked`)),
+  lockup: () => ready() && ask('Require an OK for new people?', 'Everyone already on the board keeps their access. New people and new phones have to ask, and an admin lets them in.' + strangers(), 'Require an OK', () => working(async () => { await store.setCamp(campId, [[['crew'], await crewNow()]]); note('turned on approval for new people'); }, 'New people need an OK now')),
+  openup: () => ask('Let anyone with the code join?', Object.keys(S.camp.blocked || {}).length ? 'Someone you blocked could come back with a new phone or login.' : 'Nobody will have to ask first.', 'Let anyone join', () => working(async () => { await store.setCamp(campId, [[['crew'], null]]); S.requests.forEach(q => store.remove(campId, 'requests', q.id)); note('turned off approval for new people'); }, 'Anyone with the code can join'), true),
+  notjoining: () => { store.keepCamp(campId, null); forget(campId); location.reload(); },
   logkind: d => { S.logKind = d.t; draw(); }, adminsheet: adminSheet,
   claim: () => { if (!member(me)) return whoSheet(); ask('Do you run this camp?', 'You’ll be its first admin. Do this only if you’re the one in charge, because after this only an admin can choose the others.', 'Yes, make me the admin', () => { if (Object.keys(admins()).length) return toast('Someone already claimed it.'); store.admin(campId, store.uid(), true); note('became the camp’s first admin'); toast('You’re the admin of this camp'); }); },
-  mkadmin: d => { const m = member(d.id); ask(`Make ${m.name} an admin?`, `${m.name} will be able to cancel anyone’s reservation, fix anyone’s times and choose admins.`, 'Make admin', () => { idsOf(m).forEach(u => u in admins() || store.admin(campId, u, true)); note(`made ${m.name} an admin`); toast(`${m.name} is an admin`); }); },
+  mkadmin: d => { const m = member(d.id); ask(`Make ${m.name} an admin?`, `${m.name} will be able to block people, cancel anyone’s reservation, fix anyone’s times and choose admins.`, 'Make admin', () => { idsOf(m).forEach(u => u in admins() || store.admin(campId, u, true)); note(`made ${m.name} an admin`); toast(`${m.name} is an admin`); }); },
   rmadmin: d => { const m = member(d.id); ask(`Remove ${m.name} as an admin?`, 'They stay in the camp and keep everything else.', 'Remove as admin', () => { idsOf(m).forEach(u => u in admins() && store.admin(campId, u, false)); note(`removed ${m.name} as an admin`); }, true); },
   idea: ideaSheet, book: d => bookSheet(d.id),
   slot: d => { const f = sheet.querySelector('[data-form=book]'); if (!f.day.value) return; [f.from.value, f.to.value] = slot(f.day.value, d.s); avail(); },
   unbook: d => { const r = booked().find(r => r.id === d.id); if (!r) return; if (!mayCancel(r)) return toast(`Only the person who made this reservation, or an admin, can cancel it.`); const yours = r.memberId === me || r.by === me; ask('Cancel this reservation?', `${whoIs(r)}, ${r.stand.name}, ${dayOf(r.from)}, ${hours(r)}.${yours ? '' : ` Check with ${whoIs(r)} first.`}`, 'Yes, cancel it', () => { setBook(r.stand.id, r.id, null); note(`canceled ${r.memberId === me ? 'their own' : whoIs(r) + '’s'} reservation for “${r.stand.name}”, ${logDay(r.from)}, ${hours(r)}${yours ? '' : ', as an admin'}`); toast('Reservation canceled'); }, true); sheet.querySelector('.stack > .btn:last-child').textContent = 'Keep it'; },
-  alerton: () => { if (!member(me)) return whoSheet(); const p = { in: true, out: true, late: true, book: true }, id = campId; alertWork('Turning on', async () => { await alerts.turnOn(id, me, p); keepPrefs(p); }, 'Alerts are on. Send a test to be sure.'); },
+  alerton: () => { if (!member(me)) return whoSheet(); const p = { in: true, out: true, late: true, book: true }, id = campId; alertWork('Turning on', async () => { await alerts.turnOn(id, me, p, store.token); keepPrefs(p); }, 'Alerts are on. Send a test to be sure.'); },
   alertoff: () => { const id = campId; alertWork('Turning off', async () => { await alerts.turnOff(id); keepPrefs(null); ls.set('alertmark-' + id, null); }, 'Alerts are off for this camp'); },
   alerttest: () => { const id = campId; alertWork('Sending', () => alerts.test(id), 'Test sent. It should show up in a few seconds.'); },
   fitland: () => fit(campBounds()), gomap: () => { setTab('map'); if (S.land.length) setTimeout(() => fit(campBounds()), 50); },
@@ -796,7 +867,10 @@ const acts = {
 };
 const checkOutQuiet = id => S.checkins.filter(c => c.memberId === id && !c.outAt).forEach(c => patch('checkins', c.id, { outAt: Date.now(), outBy: me || null }));
 document.addEventListener('click', e => { const t = e.target.closest('[data-tab]'); if (t) { if (S.mode === 'stand') { if (t.dataset.tab !== 'map') leavePlacing(t.dataset.tab); return; } S.mode = null; return setTab(t.dataset.tab); } const b = e.target.closest('[data-act]'); if (b && !b.disabled) acts[b.dataset.act]?.(b.dataset, b); });
+const ready = () => { if (!navigator.onLine) toast('This needs signal. Try again when you’re connected.'); else if (!S.guardOk) toast('Blocking isn’t turned on yet. The new database rules have to be published first.'); return navigator.onLine && S.guardOk; };
+async function working(fn, done) { try { await fn(); toast(done); } catch (e) { console.error(e); toast(e.code === 'permission-denied' ? 'The camp database refused that.' : 'That didn’t go through, so nothing changed. Try again when you have signal.'); } }
 const forms = {
+  async askin(f) { const name = f.name.value.trim(), phone = f.phone.value.trim(); await store.ask(campId, { name, phone, at: Date.now() }); ls.set('askname', name); ls.set('askphone', phone); ls.set('asked-' + campId, Date.now()); askScreen(); },
   async login(f) {
     const email = f.email.value.trim(), pass = f.pass.value, isNew = f.dataset.kind === 'new';
     if (waiting()) throw new Error('Some changes haven’t been sent yet. Get signal first, then try again.');
@@ -849,7 +923,7 @@ const forms = {
 };
 document.addEventListener('submit', async e => {
   e.preventDefault(); const f = e.target, b = f.querySelector('button:not([type=button])'), err = f.querySelector('.err'), t = b.textContent; if (err) err.textContent = ''; b.disabled = true;
-  if (['find', 'join', 'create', 'idea', 'login'].includes(f.dataset.form)) b.textContent = { find: 'Searching', idea: 'Sending' }[f.dataset.form] || 'One moment';
+  if (['find', 'join', 'create', 'idea', 'login', 'askin'].includes(f.dataset.form)) b.textContent = { find: 'Searching', idea: 'Sending' }[f.dataset.form] || 'One moment';
   try { await forms[f.dataset.form](f); } catch (x) { console.error(x);
     const m = x.name === 'TimeoutError' ? 'The parcel server took too long. Try again.' : ['unavailable', 'auth/network-request-failed'].includes(x.code) || x.name === 'TypeError' ? 'This step needs signal. Try again when you’re connected.' : x.code === 'permission-denied' ? 'The camp database refused that. Try again, or ask an admin.' : /^auth\//.test(x.code) ? 'Couldn’t sign in to the database. Check that Anonymous sign-in is turned on.' : x.message || 'That didn’t work. Try again.'; if (err) err.textContent = m; else toast(m); }
   b.disabled = false; b.textContent = t;
@@ -866,7 +940,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').then(r => document.addEventListener('visibilitychange', () => document.hidden || r?.update().catch(() => {}))).catch(e => console.warn(e));
 }
 drawMapUi();
-let userKey = null; store.onUser(u => { const k = u ? u.uid + u.isAnonymous : ''; if (k === userKey) return; userKey = k; if (campId) { if (S.fresh) claimName(); draw(); } else if (store.account()) startScreen(); if (store.account()) bringCamps().then(n => n && (campId ? draw() : startScreen())); });
+let userKey = null; store.onUser(u => { const k = u ? u.uid + u.isAnonymous : ''; if (k === userKey) return; userKey = k; if (campId) { gate(); if (!campId || S.gate) return; watchAsks(); if (S.fresh) claimName(); draw(); } else if (store.account()) startScreen(); if (store.account()) bringCamps().then(n => n && (campId ? draw() : startScreen())); });
 if (ls.get('welcome')) { const t = ls.get('welcome'); ls.set('welcome', null); setTimeout(() => toast(t), 400); }
 const invited = (location.hash.match(/join=([\w-]+)/) || [])[1]?.toUpperCase().replace(/[^A-Z0-9]/g, '');
 if (invited && invited !== campId && camps.some(c => c.id === invited)) openCamp(invited); // An invite to a camp already on this phone.

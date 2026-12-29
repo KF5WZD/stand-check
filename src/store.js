@@ -2,7 +2,7 @@
 import { initializeApp, deleteApp } from 'firebase/app';
 import { getAuth, initializeAuth, inMemoryPersistence, onAuthStateChanged, signInAnonymously, signInWithEmailAndPassword, linkWithCredential, EmailAuthProvider, sendPasswordResetEmail, signOut } from 'firebase/auth';
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, collection, setDoc, updateDoc, deleteDoc,
-  getDocFromServer, onSnapshot, waitForPendingWrites, enableNetwork, disableNetwork, FieldPath, deleteField, query, orderBy, limit } from 'firebase/firestore';
+  getDocFromServer, onSnapshot, waitForPendingWrites, terminate, clearIndexedDbPersistence, enableNetwork, disableNetwork, FieldPath, deleteField, query, orderBy, limit } from 'firebase/firestore';
 
 export function makeStore(cfg, onError) {
   return cfg && cfg.projectId && cfg.apiKey ? cloud(cfg, onError) : local();
@@ -42,6 +42,12 @@ function cloud(cfg, onError) {
     // This phone's own id in the database. Whoever starts a camp is its first admin.
     uid: () => auth.currentUser?.uid || null,
     createCamp: (id, data) => inTime(signIn().then(u => setDoc(doc(db, 'camps', id), { ...data, admins: { [u.uid]: Date.now() } }))),
+    token: async () => { try { return await auth.currentUser?.getIdToken(); } catch { return null; } },
+    // Who's in and who's blocked. These wait for the database's answer, so an admin knows it really happened.
+    setCamp: (id, pairs) => inTime(updateDoc(doc(db, 'camps', id), ...pairs.flatMap(([path, v]) => [new FieldPath(...path), v === null ? deleteField() : v]))),
+    ask: (id, data) => inTime(signIn().then(u => setDoc(doc(db, 'camps', id, 'requests', u.uid), data))),
+    // Clears the camp data saved on this phone.
+    async wipe() { try { await Promise.race([waitForPendingWrites(db), new Promise((_, no) => setTimeout(() => no(new Error('Still sending')), 5000))]); await terminate(db); await clearIndexedDbPersistence(db); } catch (e) { console.warn(e); } },
     admin: (id, who, on) => send(updateDoc(doc(db, 'camps', id), new FieldPath('admins', who), on ? Date.now() : deleteField())),
     // The change log is a record, not a gate: if it can't be written, the change itself still goes through.
     note: (id, key, data) => { signIn().then(u => setDoc(doc(db, 'camps', id, 'changes', key), { ...data, uid: u.uid })).catch(e => console.warn(e)); },
@@ -74,6 +80,9 @@ function local() {
     uid: phone,
     createCamp: async (id, data) => { const d = read(); d[id] = { camp: { ...data, admins: { [phone()]: Date.now() } } }; write(d); },
     admin: (id, who, on) => { const d = read(), a = (d[id] ??= { camp: {} }).camp.admins ??= {}; if (on) a[who] = Date.now(); else delete a[who]; write(d); },
+    token: async () => null, async wipe() {},
+    setCamp: async (id, pairs) => { const d = read(), c = (d[id] ??= { camp: {} }).camp; for (const [path, v] of pairs) { let o = c; path.slice(0, -1).forEach(k => o = o[k] ??= {}); if (v === null) delete o[path.at(-1)]; else o[path.at(-1)] = v; } write(d); },
+    ask: async (id, data) => edit(id, 'requests', c => { c[phone()] = data; }),
     note: (id, key, data) => edit(id, 'changes', c => { c[key] = { ...data, uid: phone() }; }),
     watchCamp: (id, cb) => sub(() => cb(read()[id]?.camp || {})),
     watch: (id, col, cb) => sub(() => {

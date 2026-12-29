@@ -20,18 +20,19 @@ const bytes = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/'))
 const same = (a, b) => a && a.byteLength === b.length && new Uint8Array(a).every((x, i) => x === b[i]);
 export async function current() { const reg = await navigator.serviceWorker?.getRegistration(); return reg?.pushManager?.getSubscription() ?? null; }
 // Must start from a tap, because iPhones only ask for permission then.
-export async function turnOn(camp, member, prefs) {
+export async function turnOn(camp, member, prefs, token) {
   const ok = await Notification.requestPermission(); if (ok !== 'granted') throw new Error('Notifications weren’t allowed, so alerts stay off.');
-  return signUp(camp, member, prefs);
+  return signUp(camp, member, prefs, token);
 }
-export async function signUp(camp, member, prefs) {
+export async function signUp(camp, member, prefs, token) {
   const key = bytes((await call('/key')).key), reg = await navigator.serviceWorker.ready; let sub = await reg.pushManager.getSubscription(), was;
   if (sub && !same(sub.options?.applicationServerKey, key)) { was = sub.endpoint; await sub.unsubscribe(); sub = null; }
   sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-  await call(`/camp/${camp}/on`, { sub: sub.toJSON(), member, prefs, was }); return sub.endpoint;
+  await call(`/camp/${camp}/on`, { sub: sub.toJSON(), member, prefs, was, token: await token?.() || undefined }); return sub.endpoint;
 }
 export async function turnOff(camp) { const s = await current(); if (s) await call(`/camp/${camp}/off`, { endpoint: s.endpoint }); }
 export async function test(camp) { const s = await current(); if (!s) throw new Error('Alerts aren’t on for this phone. Turn them off and on again.'); await call(`/camp/${camp}/test`, { endpoint: s.endpoint }); }
 export const suggest = (camp, body) => call(`/camp/${camp}/suggest`, body);
 export const booked = (camp, body) => call(`/camp/${camp}/booked`, body);
 export const report = (camp, id) => call(`/camp/${camp}/changed`, { checkin: id });
+export const helper = async () => (await call('/key')).helper || null;

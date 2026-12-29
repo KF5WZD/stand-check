@@ -7,31 +7,48 @@ service cloud.firestore {
       function nameOk() { return request.resource.data.name is string && request.resource.data.name.size() <= 60; }
       function justMe(list) { return list.keys().hasOnly([request.auth.uid]); }
       function hasLogin() { return request.auth.token.get('email', '') != ''; }
-      function isAdmin() { return request.auth.uid in get(/databases/$(database)/documents/camps/$(camp)).data.get('admins', {}); }
+      function info() { return get(/databases/$(database)/documents/camps/$(camp)).data; }
+      function isAdmin() { return signedIn() && request.auth.uid in info().get('admins', {}) && !(request.auth.uid in info().get('blocked', {})); }
+      // A camp that has a "crew" list lets in only the phones and logins on it. Blocked ones never get in.
+      function inCamp() {
+        return signedIn() && !(request.auth.uid in info().get('blocked', {}))
+          && (!('crew' in info()) || request.auth.uid in info().crew || request.auth.uid in info().get('admins', {}));
+      }
 
       allow get: if signedIn();
       allow create: if signedIn() && camp.size() == 12 && nameOk() && justMe(request.resource.data.get('admins', {}));
-      // Only an admin can change who the admins are, and there's always at least one.
+      // Only an admin can change who the admins are, who's in and who's blocked. There's always at least one admin.
       // A camp with no admin yet can be claimed by one person.
-      allow update: if signedIn() && nameOk() && (
-        request.resource.data.get('admins', {}) == resource.data.get('admins', {})
+      allow update: if signedIn() && nameOk() && !(request.auth.uid in resource.data.get('blocked', {})) && (
+        (inCamp() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['admins', 'crew', 'blocked']))
         || (request.auth.uid in resource.data.get('admins', {}) && request.resource.data.get('admins', {}).size() > 0)
-        || (resource.data.get('admins', {}).size() == 0 && justMe(request.resource.data.get('admins', {}))));
+        || (resource.data.get('admins', {}).size() == 0 && justMe(request.resource.data.get('admins', {}))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['admins'])));
+
+      // Someone who isn't on the crew list can leave their name for an admin, and nothing else.
+      match /requests/{user} {
+        allow get, delete: if (signedIn() && request.auth.uid == user) || isAdmin();
+        allow list: if isAdmin();
+        allow create, update: if signedIn() && request.auth.uid == user && !(user in info().get('blocked', {}))
+          && request.resource.data.keys().hasOnly(['name', 'phone', 'at']) && request.resource.data.at is number
+          && request.resource.data.name is string && request.resource.data.name.size() <= 40
+          && request.resource.data.phone is string && request.resource.data.phone.size() <= 20;
+      }
 
       match /land/{item} {
-        allow read, write: if signedIn();
+        allow read, write: if inCamp();
       }
 
       match /members/{person} {
         // A name with a login belongs to that login. Only they or an admin can change it, and an admin can release it.
         function holder(d) { return d.get('owner', ''); }
         function keeps() { return holder(request.resource.data) == holder(resource.data); }
-        allow read: if signedIn();
-        allow create: if signedIn() && (holder(request.resource.data) == '' || (holder(request.resource.data) == request.auth.uid && hasLogin()));
-        allow update: if signedIn() && (
+        allow read: if inCamp();
+        allow create: if inCamp() && (holder(request.resource.data) == '' || (holder(request.resource.data) == request.auth.uid && hasLogin()));
+        allow update: if inCamp() && (
           (holder(resource.data) == '' && (keeps() || (holder(request.resource.data) == request.auth.uid && hasLogin())))
           || ((holder(resource.data) == request.auth.uid || isAdmin()) && (keeps() || holder(request.resource.data) == '')));
-        allow delete: if signedIn() && (holder(resource.data) in ['', request.auth.uid] || isAdmin());
+        allow delete: if inCamp() && (holder(resource.data) in ['', request.auth.uid] || isAdmin());
       }
 
       match /checkins/{item} {
@@ -43,10 +60,10 @@ service cloud.firestore {
           return made == request.auth.uid || holder == request.auth.uid || (made == '' && holder == '') || isAdmin();
         }
         function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
-        allow read: if signedIn();
-        allow create: if signedIn() && request.resource.data.get('uid', request.auth.uid) == request.auth.uid;
+        allow read: if inCamp();
+        allow create: if inCamp() && request.resource.data.get('uid', request.auth.uid) == request.auth.uid;
         // The log of who went where can't be erased.
-        allow update: if signedIn() && !changed().hasAny(['memberId', 'name', 'uid']) && (
+        allow update: if inCamp() && !changed().hasAny(['memberId', 'name', 'uid']) && (
           (!changed().hasAny(['inAt', 'edited', 'madeAt']) && (!changed().hasAny(['outAt']) || resource.data.get('outAt', null) == null))
           || mayFix());
       }
@@ -62,16 +79,16 @@ service cloud.firestore {
           let one = request.resource.data.get('resEdit', '');
           return gone.size() == 0 || (gone.hasOnly([one]) && mine(was[one])) || isAdmin();
         }
-        allow read, create: if signedIn();
-        allow update: if signedIn() && reservationsSafe();
+        allow read, create: if inCamp();
+        allow update: if inCamp() && reservationsSafe();
         // Removing a stand would cancel its reservations, so those have to be cleared first.
-        allow delete: if signedIn() && (resource.data.get('res', {}).size() == 0 || isAdmin());
+        allow delete: if inCamp() && (resource.data.get('res', {}).size() == 0 || isAdmin());
       }
 
       // Who added, moved or removed what. Entries can be added but never changed or erased.
       match /changes/{item} {
-        allow read: if signedIn();
-        allow create: if signedIn() && request.resource.data.uid == request.auth.uid
+        allow read: if inCamp();
+        allow create: if inCamp() && request.resource.data.uid == request.auth.uid
           && request.resource.data.at is number && request.resource.data.text is string && request.resource.data.text.size() <= 300;
       }
     }

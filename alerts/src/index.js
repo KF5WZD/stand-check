@@ -13,7 +13,7 @@ export default {
     if (req.method === 'GET' && path === '/') return say(200, { ok: true, about: 'Stand Check alerts is running. Copy this page’s address.' });
     if (origin !== env.SITE) return say(403, { error: 'Not allowed' });
     try {
-      if (req.method === 'GET' && path === '/key') return say(200, { key: await env.HUB.getByName('hub').publicKey() });
+      if (req.method === 'GET' && path === '/key') { const hub = env.HUB.getByName('hub'); return say(200, { key: await hub.publicKey(), helper: await hub.who().catch(() => null) }); }
       const m = path.match(/^\/camp\/([A-Z0-9]+)\/(on|off|test|changed|booked|suggest)$/);
       if (req.method !== 'POST' || !m || !CODE.test(m[1])) return say(404, { error: 'Not found' });
       const text = await req.text(); if (text.length > 4000) return say(413, { error: 'Too big' });
@@ -32,6 +32,8 @@ export class Hub extends DurableObject {
     return k;
   }
   async publicKey() { return (await this.keys()).pub; }
+  // The helper's own id in the database. A camp that approves phones has to let the helper in too.
+  async who() { return idOf(await this.token()); }
   async token(fresh) {
     if (this.tok && !fresh && this.tok.until > Date.now()) return this.tok.id;
     const post = async (url, headers, body) => { const r = await fetch(`${url}?key=${this.env.API_KEY}`, { method: 'POST', headers: { ...headers, Referer: this.env.APP }, body, signal: AbortSignal.timeout(15000) }); return r.ok ? r.json() : null; };
@@ -66,6 +68,7 @@ export class Hub extends DurableObject {
   async alarm() { await this.mail(); }
 }
 
+const idOf = t => { try { return JSON.parse(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub || null; } catch { return null; } };
 const plain = f => Object.fromEntries(Object.entries(f || {}).map(([k, v]) => [k, 'integerValue' in v ? +v.integerValue : 'doubleValue' in v ? v.doubleValue : 'booleanValue' in v ? v.booleanValue : 'nullValue' in v ? null : 'mapValue' in v ? plain(v.mapValue.fields) : v.stringValue ?? null]));
 
 export class Camp extends DurableObject {
@@ -80,6 +83,19 @@ export class Camp extends DurableObject {
     }
     throw new Error('Database sign-in failed');
   }
+  // Is this phone in the camp? The database decides, using the phone's own sign-in.
+  async inCamp(camp, token) {
+    const r = await fetch(`https://firestore.googleapis.com/v1/projects/${this.env.PROJECT}/databases/(default)/documents/camps/${camp}/members?pageSize=1`, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(15000) });
+    await r.body?.cancel(); if (r.ok) return idOf(token); if (r.status === 401 || r.status === 403) return null; throw new Error('Database answered ' + r.status);
+  }
+  // Leaves out phones that were blocked, or that a camp with approvals hasn't let in.
+  async allowed(camp, who) {
+    let c; try { c = await this.read(camp); } catch (e) { console.error(e); return who; } if (!c || (!c.blocked && !c.crew)) return who;
+    const out = [], ok = await Promise.all(who.map(async p => { if (p.uid) { if (c.blocked?.[p.uid] || (c.crew && !c.crew[p.uid] && !c.admins?.[p.uid])) { out.push(p.endpoint); return false; } return true; }
+      if (!c.crew) return true; try { return !!(/^[A-Z0-9]{8,24}$/.test(p.member) && await this.read(`${camp}/members/${p.member}`)); } catch { return false; } }));
+    if (out.length) await this.ctx.storage.put('phones', (await this.phones()).filter(x => !out.includes(x.endpoint)));
+    return who.filter((_, i) => ok[i]);
+  }
   phones = async () => await this.ctx.storage.get('phones') || [];
   watching = async () => await this.ctx.storage.get('watching') || {};
 
@@ -87,10 +103,12 @@ export class Camp extends DurableObject {
     const s = b?.sub, p = b?.prefs || {};
     if (!isPushHost(s?.endpoint) || !/^[\w-]{80,100}$/.test(s?.keys?.p256dh || '') || !/^[\w-]{16,40}$/.test(s?.keys?.auth || '') || s.endpoint.length > 1500) return [400, { error: 'This phone’s alert address isn’t one we can use' }];
     const info = await this.read(camp); if (!info) return [404, { error: 'No such camp' }];
+    let uid = null; if (typeof b.token === 'string' && b.token.length < 3000) { uid = await this.inCamp(camp, b.token); if (!uid) return [403, { error: 'This phone isn’t in that camp' }]; }
+    else if (info.crew) return [403, { error: 'Close Stand Check and open it again, then try once more.' }];
     await this.ctx.storage.put('name', info.name || 'Camp');
     const list = (await this.phones()).filter(x => x.endpoint !== s.endpoint && x.endpoint !== b.was);
     if (list.length >= MAX_PHONES) return [409, { error: `This camp already has ${MAX_PHONES} phones getting alerts` }];
-    list.push({ endpoint: s.endpoint, p256dh: s.keys.p256dh, auth: s.keys.auth, member: String(b.member || '').slice(0, 40), in: !!p.in, out: !!p.out, late: !!p.late, book: !!p.book });
+    list.push({ endpoint: s.endpoint, p256dh: s.keys.p256dh, auth: s.keys.auth, member: String(b.member || '').slice(0, 40), ...(uid ? { uid } : {}), in: !!p.in, out: !!p.out, late: !!p.late, book: !!p.book });
     await this.ctx.storage.put('phones', list); return [200, { ok: true }];
   }
   async off(camp, b) { await this.ctx.storage.put('phones', (await this.phones()).filter(x => x.endpoint !== b?.endpoint)); return [200, { ok: true }]; }
@@ -173,7 +191,7 @@ export class Camp extends DurableObject {
   clock(t) { return new Date(t).toLocaleTimeString('en-US', { timeZone: this.env.TIMEZONE, hour: 'numeric', minute: '2-digit' }); }
 
   async tell(camp, who, words) {
-    this.campName = await this.ctx.storage.get('name') || 'Camp'; if (!who.length) return 0;
+    this.campName = await this.ctx.storage.get('name') || 'Camp'; if (who.length) who = await this.allowed(camp, who); if (!who.length) return 0;
     const keys = await this.hub().keys(), gone = []; let ok = 0;
     await Promise.all(who.map(async p => {
       try { const s = await send(p, { ...words(p), camp }, keys, this.env.APP); if (s >= 200 && s < 300) ok++; else { console.warn('push answered', s); if (s === 404 || s === 410) gone.push(p.endpoint); } } catch (e) { console.warn('push failed', String(e)); }
