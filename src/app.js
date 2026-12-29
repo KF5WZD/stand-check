@@ -11,7 +11,7 @@ import { TYPES, iconOf, labelOf, autoName, groupOf, wordFor, tally } from './sta
 
 const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const VERSION = '1.14.0', MIN = 6e4, HR = 60 * MIN;
+const VERSION = '1.14.1', MIN = 6e4, HR = 60 * MIN;
 // Practice camps (no database) and shared camps are remembered separately.
 const PRE = window.STAND_CHECK_CONFIG?.projectId ? 'sc-' : 'cb-';
 const ls = { get: k => { try { return localStorage.getItem(PRE + k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(PRE + k) : localStorage.setItem(PRE + k, v); } catch {} } };
@@ -155,7 +155,7 @@ function setCamp(id) {
   }));
   trail.open(id); if (trail.now()) { S.watch = true; startGps(); }
   S.changes = []; S.noChanges = false;
-  subs.push(store.watch(id, 'changes', rows => { S.changes = rows; if (S.tab === 'log') draw(); }, e => { console.warn(e); S.noChanges = true; draw(); }));
+  subs.push(store.watch(id, 'changes', rows => { S.changes = rows; draw(); }, e => { console.warn(e); S.noChanges = true; draw(); }));
   setTab('board');
 }
 
